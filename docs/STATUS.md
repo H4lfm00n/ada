@@ -63,7 +63,7 @@ _Last updated: 2026-12-09 by ENG (`task/m8-slack-updates`: M8 Slack updates). Be
 
 ## In progress
 - **M8 Slack updates (branch `task/m8-slack-updates`, from `main` @ 0f83817, 2026-12-09).**
-  Spec `claude/SLACK-UPDATES-SPEC.md`. Decisions D80-D88. Sandbox: ruff clean, 548 pass
+  Spec `claude/SLACK-UPDATES-SPEC.md`. Decisions D80-D89. Sandbox: ruff clean, 548 pass
   (68 new), 2 skipped, gb10 deselected. **Not yet run on the GB10; Slack itself is unreachable
   from the sandbox, so the first real connection is the PM's `make slack-check`.**
   - `make slack-bot` (own process, Bolt Socket Mode) -> `app/updates/service.py`: membership gate
@@ -89,6 +89,8 @@ _Last updated: 2026-12-09 by ENG (`task/m8-slack-updates`: M8 Slack updates). Be
     channel info/members, which only a PUBLIC channel needs: #proj-ada-aistudio is likely
     public. Asked the PM to make it private (spec 0.1; the bot refuses to start otherwise).
     Also fixed: the check called apps.connections.open without `app_token=` (my bug).
+  - **PM decision (D89):** the channel stays public; `slack_require_private: false`. Public
+    channel scopes: channels:read + channels:history, event message.channels.
   - Next: PM runs the GB10 block + Slack checklist; `make eval` must stay green (prompt changed).
     Later (spec): systemd user service with auto-start.
 - **Idle life v2 + goodbye (PM-built, branch `task/pm-idle-v2`, 2026-11-18):** acts every

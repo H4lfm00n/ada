@@ -142,6 +142,9 @@ class Settings(BaseSettings):
     # reads them from slack_env_file only (never logged, never in the repo).
     slack_enabled: bool = False  # off = the bot refuses to start and the kiosk ignores updates
     slack_channel_id: str = ""  # usually from slack_env_file (ADA_SLACK_CHANNEL_ID)
+    # Spec 0.1 said private; PM 2026-12-09: the channel stays public, entry is vetted (D89).
+    # true = the bot refuses to start unless the channel is private.
+    slack_require_private: bool = True
     slack_env_file: str = "~/ada/.env"
     slack_audit_file: str = "data/slack/audit.jsonl"  # local only, 0600
     slack_guard_timeout_s: float = Field(15.0, gt=0)  # staff can wait; visitors can't

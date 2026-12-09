@@ -34,9 +34,16 @@ from app.updates.audit import AuditLog
 from app.updates.expiry import describe
 from app.updates.store import UpdateStore
 
-# What M8 calls (D88): read the private channel, post thread replies, hear @mentions and 🔁.
-NEEDED_SCOPES = ("app_mentions:read", "chat:write", "groups:history", "groups:read",
-                 "reactions:read")  # fmt: skip
+# What M8 calls (D88): read the channel, post thread replies, hear @mentions and 🔁.
+# The read scopes depend on the channel type (D89): public = channels:*, private = groups:*.
+BASE_SCOPES = ("app_mentions:read", "chat:write", "reactions:read")
+PUBLIC_SCOPES = ("channels:history", "channels:read")
+PRIVATE_SCOPES = ("groups:history", "groups:read")
+NEEDED_SCOPES = BASE_SCOPES + PRIVATE_SCOPES  # the strict default (slack_require_private)
+
+
+def needed_scopes(require_private: bool) -> tuple[str, ...]:
+    return BASE_SCOPES + (PRIVATE_SCOPES if require_private else PUBLIC_SCOPES)
 
 
 def secrets_for(settings: Settings) -> SlackSecrets:
@@ -116,7 +123,7 @@ def cmd_check(settings: Settings) -> int:
         r.line("WARN", f"env file permissions {mode}: run chmod 600 {path}")
     else:
         r.line("OK", f"env file permissions {mode}")
-    asyncio.run(_slack_check(secrets, r))
+    asyncio.run(_slack_check(secrets, r, settings.slack_require_private))
     print(f"\n{'PASS' if not r.fails else f'{r.fails} FAIL'}: nothing was posted to Slack.")
     return 1 if r.fails else 0
 
@@ -134,7 +141,7 @@ def _err(exc: Exception) -> str:
     return f"{type(exc).__name__}: {exc}"
 
 
-async def _slack_check(secrets: SlackSecrets, r: Report) -> None:
+async def _slack_check(secrets: SlackSecrets, r: Report, require_private: bool = True) -> None:
     """Each Web API call Ada makes, one line each, so a missing scope names itself."""
     from slack_sdk.web.async_client import AsyncWebClient
 
@@ -148,12 +155,13 @@ async def _slack_check(secrets: SlackSecrets, r: Report) -> None:
     r.line("OK", f"bot token: @{auth.get('user')} in workspace {auth.get('team')}")
     headers = {str(k).lower(): str(v) for k, v in (auth.headers or {}).items()}
     granted = {x.strip() for x in headers.get("x-oauth-scopes", "").split(",") if x.strip()}
+    needed = needed_scopes(require_private)
     if granted:
-        missing = sorted(set(NEEDED_SCOPES) - granted)
+        missing = sorted(set(needed) - granted)
         if missing:
-            r.line("FAIL", f"bot scopes: MISSING {', '.join(missing)}")
+            r.line("FAIL", f"bot scopes: MISSING {', '.join(missing)} (add, then reinstall)")
         else:
-            r.line("OK", f"bot scopes: {', '.join(NEEDED_SCOPES)}")
+            r.line("OK", f"bot scopes: {', '.join(needed)}")
         r.line("INFO", f"token has: {', '.join(sorted(granted))}")
     else:
         r.line("WARN", "bot scopes: Slack didn't list them; see the lines below")
@@ -162,13 +170,16 @@ async def _slack_check(secrets: SlackSecrets, r: Report) -> None:
         info = (await web.conversations_info(channel=ch)).get("channel") or {}
         r.line("OK", f"channel info (groups:read): #{info.get('name')}")
         priv, member = bool(info.get("is_private")), bool(info.get("is_member"))
-        r.line("OK" if priv else "FAIL", f"channel is private: {priv}")
+        if require_private:
+            r.line("OK" if priv else "FAIL", f"channel is private: {priv}")
+        else:
+            r.line("INFO", f"channel is {'private' if priv else 'public'} "
+                   "(allowed: slack_require_private is false, D89)")  # fmt: skip
         r.line("OK" if member else "FAIL", f"Ada is in the channel: {member}")
     except Exception as exc:
         r.line("FAIL", f"channel info: {_err(exc)}")
         if "channels:read" in _err(exc):
-            r.line("FAIL", "Slack treats this channel as PUBLIC (it asks for channels:read, which "
-                   "only public channels need). Spec 0.1: make it private.")  # fmt: skip
+            r.line("FAIL", "the channel is PUBLIC: add the bot scope channels:read and reinstall")
     try:
         resp = await web.conversations_members(channel=ch, limit=1000)
         r.line("OK", f"channel members (groups:read): {len(resp.get('members') or [])}")
@@ -176,7 +187,7 @@ async def _slack_check(secrets: SlackSecrets, r: Report) -> None:
         r.line("FAIL", f"channel members: {_err(exc)}")
     try:
         await web.conversations_history(channel=ch, limit=1)
-        r.line("OK", "read channel history (groups:history)")
+        r.line("OK", "read channel history")
     except Exception as exc:
         r.line("FAIL", f"read history: {_err(exc)}")
     try:
@@ -184,6 +195,9 @@ async def _slack_check(secrets: SlackSecrets, r: Report) -> None:
         r.line("OK" if resp.get("url") else "FAIL", "app token: Socket Mode connection allowed")
     except Exception as exc:
         r.line("FAIL", f"app token: {_err(exc)}")
+    event = "message.groups" if require_private else "message.channels"
+    r.line("INFO", f"can't be checked from here: Event Subscriptions must include {event}, "
+           "app_mention, reaction_added")  # fmt: skip
 
 
 def cmd_list(settings: Settings) -> int:

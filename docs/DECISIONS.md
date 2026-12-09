@@ -1227,3 +1227,14 @@ live updates, next to expire. `list`: live updates with expiry and a link. `forg
 same as deleting. Anything else: the help line. All of Ada's Slack wording is
 `content/slack_updates.yaml`; the summary prompt is `prompts/update_summary.md` (both ENG
 stand-ins, TODO(designer)).
+
+**D89. PM, 2026-12-09: #proj-ada-aistudio stays PUBLIC.** Overrides spec 0.1 ("must be
+private"). PM: who joins the channel is vetted and the workspace is secure. What still holds:
+only CURRENT channel members can post updates or run commands (checked per event, D83), Ada
+reads and writes only that one channel, and every update still goes through D82. New config
+`slack_require_private` (default true, `config.yaml` false): with it false the bot starts in a
+public channel and logs "PUBLIC" at connect; with it true it refuses, as before. Scopes follow
+the channel type: public = `channels:read`, `channels:history` + event `message.channels`
+(private = `groups:read`, `groups:history` + `message.groups`); `make slack-check` checks the
+right set. Consequence to keep in mind: anyone who can join the channel can update Ada, so
+the channel's join rules are now the gate.

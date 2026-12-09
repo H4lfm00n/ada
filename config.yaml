@@ -98,6 +98,10 @@ transcript_retention_days: 30         # PM confirmed 2026-11-13. Older files are
 # the next question, no restart. Tokens + channel ID live ONLY in slack_env_file:
 #   ADA_SLACK_APP_TOKEN=xapp-...   ADA_SLACK_BOT_TOKEN=xoxb-...   ADA_SLACK_CHANNEL_ID=C...
 slack_enabled: true
+# PM 2026-12-09 (D89): #proj-ada-aistudio stays PUBLIC; who joins is vetted. Posters must still be
+# current channel members. Public channel = bot scopes channels:read + channels:history and
+# the event message.channels (private would be groups:read, groups:history, message.groups).
+slack_require_private: false
 slack_env_file: ~/ada/.env
 slack_audit_file: data/slack/audit.jsonl   # who, when, original text, what was stored, expiry
 slack_guard_timeout_s: 15

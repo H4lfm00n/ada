@@ -888,6 +888,19 @@ def test_bot_refuses_a_public_channel_or_one_it_isnt_in() -> None:
         require_safe_channel(ChannelInfo(*[*vars_of(ok)[:5], False, True, 5]))
     with pytest.raises(StartupError, match="/invite"):
         require_safe_channel(ChannelInfo(*[*vars_of(ok)[:5], True, False, 5]))
+    # PM 2026-12-09 (D89): a public channel is fine when slack_require_private is false
+    require_safe_channel(ChannelInfo(*[*vars_of(ok)[:5], False, True, 5]), require_private=False)
+    with pytest.raises(StartupError, match="/invite"):
+        require_safe_channel(ChannelInfo(*[*vars_of(ok)[:5], False, False, 5]), False)
+
+
+def test_scopes_follow_the_channel_type() -> None:
+    from app.slackbot.__main__ import needed_scopes
+
+    assert set(needed_scopes(False)) == {"app_mentions:read", "chat:write", "reactions:read",
+                                         "channels:read", "channels:history"}  # fmt: skip
+    assert "groups:read" in needed_scopes(True) and "channels:read" not in needed_scopes(True)
+    assert load_settings().slack_require_private is False  # the PM's decision is in config.yaml
 
 
 def vars_of(info: Any) -> list[Any]:

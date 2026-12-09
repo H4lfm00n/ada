@@ -1,9 +1,9 @@
 """The Slack side of M8: Socket Mode (one outbound websocket, no public URL), Bolt handlers
 that pass events to UpdateService, and the Web API calls Ada is allowed to make.
 
-Allowed calls (spec 0.5): read membership/history/info of ONE channel; post thread replies in
-it. Nothing else is called, and no code path here can reach a visitor's words: this process
-never opens transcripts, the kiosk, or the chat pipeline.
+Allowed calls (spec 0.5): read membership/history/info of ONE channel (public or private,
+D89); post thread replies in it. Nothing else is called, and no code path here can reach a
+visitor's words: this process never opens transcripts, the kiosk, or the chat pipeline.
 """
 
 from __future__ import annotations
@@ -130,12 +130,16 @@ async def channel_info(web: AsyncWebClient, channel_id: str) -> ChannelInfo:
     )
 
 
-def require_safe_channel(info: ChannelInfo) -> None:
-    """Refuse to start unless the channel is private and Ada is in it (spec 0.1)."""
-    if not info.is_private:
+def require_safe_channel(info: ChannelInfo, require_private: bool = True) -> None:
+    """Refuse to start unless Ada is in the channel, and (if configured) it's private.
+
+    PM 2026-12-09 (D89): the channel stays public, so config `slack_require_private` is
+    false; channel membership is still checked on every post and command.
+    """
+    if require_private and not info.is_private:
         raise StartupError(
-            f"#{info.channel_name} is not private. Members are the trust boundary (spec 0.1): "
-            "make it private, then start again."
+            f"#{info.channel_name} is not private and slack_require_private is true: make it "
+            "private, or set slack_require_private: false (PM decision), then start again."
         )
     if not info.bot_in_channel:
         raise StartupError(f"Ada isn't in #{info.channel_name}: /invite @{info.bot_name} there.")
@@ -175,9 +179,9 @@ async def run(settings: Settings, secrets: SlackSecrets) -> None:
     """The bot process: connect, catch up, then handle events + an hourly sweep forever."""
     web = AsyncWebClient(token=secrets.bot_token)
     info = await channel_info(web, secrets.channel_id)
-    require_safe_channel(info)
-    log.info("connected as @%s to #%s (%s, %d members)", info.bot_name, info.channel_name,
-             info.team, info.members)  # fmt: skip
+    require_safe_channel(info, settings.slack_require_private)
+    log.info("connected as @%s to #%s (%s, %s, %d members)", info.bot_name, info.channel_name,
+             "private" if info.is_private else "PUBLIC", info.team, info.members)  # fmt: skip
 
     async with OllamaClient.from_settings(settings) as ollama:
         port = WebPort(web, secrets.channel_id, info.team_url)
