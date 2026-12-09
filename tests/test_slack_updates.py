@@ -905,3 +905,17 @@ async def test_health_reports_staff_updates(env: dict[str, Any]) -> None:
     c = check_staff_updates(st)
     assert c.status == "INFO" and c.detail.startswith("1 live")
     assert "off" in check_staff_updates(st.model_copy(update={"slack_enabled": False})).detail
+
+
+def test_check_names_the_missing_scope() -> None:
+    from slack_sdk.errors import SlackApiError
+
+    from app.slackbot.__main__ import NEEDED_SCOPES, _err
+
+    resp = {"ok": False, "error": "missing_scope", "needed": "groups:read",
+            "provided": "chat:write,groups:history"}  # fmt: skip
+    msg = _err(SlackApiError("missing_scope", resp))  # type: ignore[arg-type]
+    assert msg == (
+        "Slack says missing_scope (needs scope: groups:read; token has: chat:write,groups:history)"
+    )
+    assert "groups:read" in NEEDED_SCOPES and "reactions:read" in NEEDED_SCOPES

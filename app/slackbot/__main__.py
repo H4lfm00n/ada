@@ -71,6 +71,13 @@ def cmd_run(settings: Settings) -> int:
     except StartupError as exc:
         print(f"FAIL {exc}")
         return 2
+    except Exception as exc:
+        from slack_sdk.errors import SlackApiError
+
+        if not isinstance(exc, SlackApiError):
+            raise
+        print(f"FAIL {_err(exc)}. Run `make slack-check` for details.")
+        return 2
     except KeyboardInterrupt:
         pass
     return 0
@@ -115,41 +122,58 @@ def cmd_check(settings: Settings) -> int:
 
 
 def _err(exc: Exception) -> str:
+    """Slack's error code, plus which scope it wanted when that's the problem."""
     from slack_sdk.errors import SlackApiError
 
     if isinstance(exc, SlackApiError):
-        return f"Slack says {exc.response.get('error')}"
+        resp = exc.response
+        msg = f"Slack says {resp.get('error')}"
+        if resp.get("needed"):
+            msg += f" (needs scope: {resp.get('needed')}; token has: {resp.get('provided')})"
+        return msg
     return f"{type(exc).__name__}: {exc}"
 
 
 async def _slack_check(secrets: SlackSecrets, r: Report) -> None:
+    """Each Web API call Ada makes, one line each, so a missing scope names itself."""
     from slack_sdk.web.async_client import AsyncWebClient
 
-    from app.slackbot.bolt import channel_info
-
     web = AsyncWebClient(token=secrets.bot_token)
-    try:
-        info = await channel_info(web, secrets.channel_id)
-    except Exception as exc:  # bad token, wrong channel, or no route to slack.com
-        r.line("FAIL", f"bot token / channel: {_err(exc)}")
-        return
-    r.line("OK", f"bot token: @{info.bot_name} in workspace {info.team}")
-    try:
+    ch = secrets.channel_id
+    try:  # auth.test needs no scope: is the token valid at all?
         auth = await web.auth_test()
-        headers = {str(k).lower(): str(v) for k, v in (auth.headers or {}).items()}
-        granted = {x.strip() for x in headers.get("x-oauth-scopes", "").split(",")}
+    except Exception as exc:  # bad token, revoked, or no route to slack.com
+        r.line("FAIL", f"bot token: {_err(exc)}")
+        return
+    r.line("OK", f"bot token: @{auth.get('user')} in workspace {auth.get('team')}")
+    headers = {str(k).lower(): str(v) for k, v in (auth.headers or {}).items()}
+    granted = {x.strip() for x in headers.get("x-oauth-scopes", "").split(",") if x.strip()}
+    if granted:
         missing = sorted(set(NEEDED_SCOPES) - granted)
-        r.line("FAIL" if missing else "OK",
-               f"bot scopes: missing {', '.join(missing)} (add, then reinstall the app)"
-               if missing else f"bot scopes: {', '.join(NEEDED_SCOPES)}")  # fmt: skip
-    except Exception as exc:
-        r.line("WARN", f"bot scopes: couldn't read ({_err(exc)})")
-    r.line("OK", f"channel: #{info.channel_name}, {info.members} members")
-    r.line("OK" if info.is_private else "FAIL", f"channel is private: {info.is_private}")
-    r.line("OK" if info.bot_in_channel else "FAIL", f"Ada is in the channel: {info.bot_in_channel}")
+        if missing:
+            r.line("FAIL", f"bot scopes: MISSING {', '.join(missing)}")
+        else:
+            r.line("OK", f"bot scopes: {', '.join(NEEDED_SCOPES)}")
+        r.line("INFO", f"token has: {', '.join(sorted(granted))}")
+    else:
+        r.line("WARN", "bot scopes: Slack didn't list them; see the lines below")
+
     try:
-        await web.conversations_history(channel=secrets.channel_id, limit=1)
-        r.line("OK", "can read channel history (groups:history)")
+        info = (await web.conversations_info(channel=ch)).get("channel") or {}
+        r.line("OK", f"channel info (groups:read): #{info.get('name')}")
+        priv, member = bool(info.get("is_private")), bool(info.get("is_member"))
+        r.line("OK" if priv else "FAIL", f"channel is private: {priv}")
+        r.line("OK" if member else "FAIL", f"Ada is in the channel: {member}")
+    except Exception as exc:
+        r.line("FAIL", f"channel info: {_err(exc)}")
+    try:
+        resp = await web.conversations_members(channel=ch, limit=1000)
+        r.line("OK", f"channel members (groups:read): {len(resp.get('members') or [])}")
+    except Exception as exc:
+        r.line("FAIL", f"channel members: {_err(exc)}")
+    try:
+        await web.conversations_history(channel=ch, limit=1)
+        r.line("OK", "read channel history (groups:history)")
     except Exception as exc:
         r.line("FAIL", f"read history: {_err(exc)}")
     try:

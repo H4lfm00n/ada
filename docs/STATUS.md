@@ -81,6 +81,10 @@ _Last updated: 2026-12-09 by ENG (`task/m8-slack-updates`: M8 Slack updates). Be
     `make updates-audit` (no text). `make health` shows staff updates.
   - New deps: `slack-bolt`, `aiohttp` (aarch64 wheels in uv.lock). New content (TODO designer):
     `content/slack_updates.yaml`, `prompts/update_summary.md`.
+  - **GB10 run 1 (2026-12-09):** `make slack-check`: env file OK (gitignored, 0600), tokens
+    accepted, then `missing_scope` on the channel calls. The check now tests each call
+    separately and prints the scope Slack asks for; the bot prints it too instead of a traceback.
+    Needed bot scopes: app_mentions:read, chat:write, groups:history, groups:read, reactions:read.
   - Next: PM runs the GB10 block + Slack checklist; `make eval` must stay green (prompt changed).
     Later (spec): systemd user service with auto-start.
 - **Idle life v2 + goodbye (PM-built, branch `task/pm-idle-v2`, 2026-11-18):** acts every
