@@ -1,0 +1,206 @@
+"""Ada's Slack bot (M8).
+
+  python -m app.slackbot run      the bot (`make slack-bot`); Ctrl-C stops it
+  python -m app.slackbot check    tokens, channel, membership: read-only (`make slack-check`)
+  python -m app.slackbot list     live updates here, no Slack needed (`make updates-list`)
+  python -m app.slackbot audit    last audit events WITHOUT message text (`make updates-audit`)
+
+Tokens come only from config `slack_env_file` (default ~/ada/.env).
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from app.config import REPO_ROOT, Settings, load_settings
+from app.slackbot.env import (
+    APP_TOKEN,
+    BOT_TOKEN,
+    CHANNEL_ID,
+    EnvFileError,
+    SlackSecrets,
+    load_secrets,
+    mask,
+    read_env_file,
+)
+from app.updates.audit import AuditLog
+from app.updates.expiry import describe
+from app.updates.store import UpdateStore
+
+# What M8 calls (D88): read the private channel, post thread replies, hear @mentions and 🔁.
+NEEDED_SCOPES = ("app_mentions:read", "chat:write", "groups:history", "groups:read",
+                 "reactions:read")  # fmt: skip
+
+
+def secrets_for(settings: Settings) -> SlackSecrets:
+    return load_secrets(Path(settings.slack_env_file), settings.slack_channel_id)
+
+
+def git_ignored(path: Path) -> str:
+    """'ignored' / 'NOT IGNORED' / 'outside the repo' for a path near the repo."""
+    try:
+        rel = path.resolve().relative_to(REPO_ROOT.resolve())
+    except ValueError:
+        return "outside the repo (can't be committed)"
+    r = subprocess.run(["git", "-C", str(REPO_ROOT), "check-ignore", "-q", str(rel)], check=False)
+    return "gitignored" if r.returncode == 0 else "NOT IGNORED by git"
+
+
+def cmd_run(settings: Settings) -> int:
+    from app.slackbot.bolt import StartupError, run
+
+    if not settings.slack_enabled:
+        print("slack_enabled is false in config.yaml: not starting.")
+        return 2
+    try:
+        secrets = secrets_for(settings)
+    except EnvFileError as exc:
+        print(f"FAIL {exc}")
+        return 2
+    if secrets.loose_permissions:
+        logging.warning("%s is readable by others: chmod 600 %s", secrets.path, secrets.path)
+    try:
+        asyncio.run(run(settings, secrets))
+    except StartupError as exc:
+        print(f"FAIL {exc}")
+        return 2
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+class Report:
+    def __init__(self) -> None:
+        self.fails = 0
+
+    def line(self, status: str, what: str) -> None:
+        self.fails += status == "FAIL"
+        print(f"{status:4} {what}")
+
+
+def cmd_check(settings: Settings) -> int:
+    """Read-only: the env file, then what Slack says about the tokens and the channel."""
+    r = Report()
+    path = Path(settings.slack_env_file).expanduser()
+    r.line("OK" if settings.slack_enabled else "FAIL", f"slack_enabled: {settings.slack_enabled}")
+    if not path.is_file():
+        r.line("FAIL", f"env file {path}: not found")
+        return 1
+    values = read_env_file(path)
+    for key in (APP_TOKEN, BOT_TOKEN, CHANNEL_ID):
+        shown = values.get(key, "") if key == CHANNEL_ID else mask(values.get(key, ""))
+        r.line("OK" if values.get(key) else "FAIL", f"{key}: {shown}")
+    ignored = git_ignored(path)
+    r.line("FAIL" if "NOT" in ignored else "OK", f"env file {path}: {ignored}")
+    try:
+        secrets = secrets_for(settings)
+    except EnvFileError as exc:
+        r.line("FAIL", str(exc))
+        return 1
+    mode = oct(path.stat().st_mode & 0o777)
+    if secrets.loose_permissions:
+        r.line("WARN", f"env file permissions {mode}: run chmod 600 {path}")
+    else:
+        r.line("OK", f"env file permissions {mode}")
+    asyncio.run(_slack_check(secrets, r))
+    print(f"\n{'PASS' if not r.fails else f'{r.fails} FAIL'}: nothing was posted to Slack.")
+    return 1 if r.fails else 0
+
+
+def _err(exc: Exception) -> str:
+    from slack_sdk.errors import SlackApiError
+
+    if isinstance(exc, SlackApiError):
+        return f"Slack says {exc.response.get('error')}"
+    return f"{type(exc).__name__}: {exc}"
+
+
+async def _slack_check(secrets: SlackSecrets, r: Report) -> None:
+    from slack_sdk.web.async_client import AsyncWebClient
+
+    from app.slackbot.bolt import channel_info
+
+    web = AsyncWebClient(token=secrets.bot_token)
+    try:
+        info = await channel_info(web, secrets.channel_id)
+    except Exception as exc:  # bad token, wrong channel, or no route to slack.com
+        r.line("FAIL", f"bot token / channel: {_err(exc)}")
+        return
+    r.line("OK", f"bot token: @{info.bot_name} in workspace {info.team}")
+    try:
+        auth = await web.auth_test()
+        headers = {str(k).lower(): str(v) for k, v in (auth.headers or {}).items()}
+        granted = {x.strip() for x in headers.get("x-oauth-scopes", "").split(",")}
+        missing = sorted(set(NEEDED_SCOPES) - granted)
+        r.line("FAIL" if missing else "OK",
+               f"bot scopes: missing {', '.join(missing)} (add, then reinstall the app)"
+               if missing else f"bot scopes: {', '.join(NEEDED_SCOPES)}")  # fmt: skip
+    except Exception as exc:
+        r.line("WARN", f"bot scopes: couldn't read ({_err(exc)})")
+    r.line("OK", f"channel: #{info.channel_name}, {info.members} members")
+    r.line("OK" if info.is_private else "FAIL", f"channel is private: {info.is_private}")
+    r.line("OK" if info.bot_in_channel else "FAIL", f"Ada is in the channel: {info.bot_in_channel}")
+    try:
+        await web.conversations_history(channel=secrets.channel_id, limit=1)
+        r.line("OK", "can read channel history (groups:history)")
+    except Exception as exc:
+        r.line("FAIL", f"read history: {_err(exc)}")
+    try:
+        resp = await AsyncWebClient(token=secrets.app_token).apps_connections_open()
+        r.line("OK" if resp.get("url") else "FAIL", "app token: Socket Mode connection allowed")
+    except Exception as exc:
+        r.line("FAIL", f"app token: {_err(exc)}")
+
+
+def cmd_list(settings: Settings) -> int:
+    tz = ZoneInfo(settings.timezone)
+    now = datetime.now(tz)
+    store = UpdateStore(settings.updates_path)
+    live = store.live(now)
+    print(f"{len(live)} live update(s) in {settings.updates_dir} "
+          f"(index: {settings.updates_index_file})")  # fmt: skip
+    for u in live:
+        exp = describe(u.last_day_date(), now.date(), "never")
+        print(f"- {u.posted_at[:16]}  expires {exp:<14} [{u.expiry_rule}]  {u.summary}")
+    return 0
+
+
+def cmd_audit(settings: Settings, last: int) -> int:
+    audit = AuditLog(settings.content_path(settings.slack_audit_file))
+    lines = audit.summary_lines(last)
+    print(f"last {len(lines)} audit event(s), message text left out:")
+    for ln in lines:
+        print("  " + ln)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m app.slackbot")
+    ap.add_argument("command", nargs="?", default="run", choices=["run", "check", "list", "audit"])
+    ap.add_argument("--last", type=int, default=40, help="audit: how many events")
+    args = ap.parse_args(argv)
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
+    # slack_sdk logs request details at DEBUG only; keep it at INFO so nothing sensitive prints
+    logging.getLogger("slack_sdk").setLevel(logging.INFO)
+    logging.getLogger("slack_bolt").setLevel(logging.INFO)
+    settings = load_settings()
+    if args.command == "check":
+        return cmd_check(settings)
+    if args.command == "list":
+        return cmd_list(settings)
+    if args.command == "audit":
+        return cmd_audit(settings, args.last)
+    return cmd_run(settings)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

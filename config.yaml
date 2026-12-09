@@ -92,6 +92,24 @@ transcripts_enabled: true
 transcripts_dir: data/transcripts
 transcript_retention_days: 30         # PM confirmed 2026-11-13. Older files are deleted at startup.
 
+# --- Slack updates (M8, SLACK-UPDATES-SPEC) ------------------------------------------
+# Staff post in the private channel; `make slack-bot` checks each post (Llama Guard + contact/
+# link rules), stores it in updates_dir (gitignored) and re-indexes; the kiosk picks it up on
+# the next question, no restart. Tokens + channel ID live ONLY in slack_env_file:
+#   ADA_SLACK_APP_TOKEN=xapp-...   ADA_SLACK_BOT_TOKEN=xoxb-...   ADA_SLACK_CHANNEL_ID=C...
+slack_enabled: true
+slack_env_file: ~/ada/.env
+slack_audit_file: data/slack/audit.jsonl   # who, when, original text, what was stored, expiry
+slack_guard_timeout_s: 15
+updates_dir: data/updates
+updates_index_file: data/rag/updates.json
+update_default_ttl_days: 30          # spec 3: overridden by "today only", "until Fri", an event date, "pin"
+update_renew_before_days: 2          # "react 🔁 to keep it" this long before a default expiry
+update_renew_reaction: repeat        # Slack's name for 🔁
+update_score_boost: 0.05             # fresh updates rank a little higher; the 0.50 gate still uses the raw score
+update_max_chars: 1500
+update_sweep_s: 3600                 # expiry + renew prompts: hourly and at start
+
 # --- Latency targets (brief section 8) -----------------------------------------
 target_first_token_s: 1.5
 target_decode_tok_s: 10.0     # proposal: comfortably faster than reading speed. TODO(PM): confirm

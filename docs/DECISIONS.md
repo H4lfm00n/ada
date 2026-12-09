@@ -1140,3 +1140,90 @@ passes `opts` to the act; `reveal(hold)`; act fields `mult` (fast overall scale)
 popping), `heart` (shape morph), `sparks` {t, n}, `doodle` (progress), `gazeLo` (smaller glow
 spot). Sparkles and the doodle use normal blending (the page is light; additive light would
 vanish off the orb). Preview: `ui/mockups/idle-acts.html`.
+
+## 2026-12-09 · M8 Slack updates (`task/m8-slack-updates`, ENG)
+
+Spec: `claude/SLACK-UPDATES-SPEC.md` (PM-approved 2026-12-09). Brief change approved there:
+one outbound connection, to Slack, Socket Mode.
+
+**D80. Own process, Bolt in Socket Mode, a second small index the kiosk re-reads.**
+`make slack-bot` = `python -m app.slackbot run`: `slack_bolt` `AsyncApp` +
+`AsyncSocketModeHandler` (outbound websocket via aiohttp; no public URL, no firewall change).
+New deps `slack-bolt`, `aiohttp` (pure Python or manylinux aarch64 wheels, checked in
+uv.lock: aiohttp, multidict, yarl, propcache, frozenlist). The kiosk never imports Slack code;
+the bot never imports the kiosk, sessions, transcripts or the pipeline (a test checks both).
+The bot writes `data/updates/<slack ts>.md` (front matter `slack_ts`, `author_id`,
+`posted_at`, `expires_at`, `summary`, ...) and `data/rag/updates.json` (one vector per live
+update, vectors reused when the text is unchanged). The kiosk's `OllamaRetriever` searches
+lab_docs + that file, re-reading it when its stat changes (same trick as the kill switch), so
+an update is answerable on the next question with no restart. Alternative: make
+`data/updates/` an extra folder in the lab_docs index. Rejected: that index is checked
+against `lab_docs/` hashes and rebuilt by `make ingest`; the bot must change it in seconds
+without touching the docs index. Updates still become the same chunk type (`UpdateChunk`, a
+`DocChunk`). Evals turn updates off (`suite_settings`), and the fixture corpus never sees them.
+If the bot or Slack is down, the kiosk keeps serving what's in the file.
+
+**D81. Newer wins: dated header + one prompt rule + an order-only boost.**
+Update chunks reach the prompt as `[staff update | posted: 2026-12-09 15:10 | expires:
+2026-12-11]`. The system prompt said "if the docs disagree, say you're not sure"; that would
+turn every correction into "not sure". ENG stand-in bullet added under "Lab facts come only
+from the lab docs": a staff update beats another doc, the newest update beats an older one,
+and Ada doesn't mention updates. TODO(designer) in the prompt's front matter. Retrieval adds
+`update_score_boost: 0.05` to updates for ORDER only; the 0.50 gate and the 0.40 floor use
+the raw score, so a boost can never let an off-topic question through (tested).
+
+**D82. Safety: strip, then rules, then Llama Guard; any failure rejects.**
+Slack markup -> text (user mentions become "a lab member", @here/@channel dropped). Phones,
+emails and links not on the contact allowlist (built from lab_docs at `make ingest`, plus the
+canned lines) are replaced by `[removed]`; staff are told what was taken out. Then
+`UpdateRules` (1,500 chars, blocklist, the same injection patterns as visitors) and Llama
+Guard as a user turn (same model and policy). Not applied to updates: the crisis rule ("mental
+health workshop" is news) and the visitor-PII block (we strip instead). Guard timeout 15 s
+(staff can wait; the guard may be cold); error or timeout = rejected. `<lab_docs>` tags in
+an update are neutralized, and the kiosk's output guard still checks every sentence Ada says.
+Text Ada posts back (summaries, reasons) is Slack-escaped, so it can't ping or link anything.
+
+**D83. Membership at the moment of each event; fail closed.** `conversations.members` on
+every post, edit, reaction and command (no cache); an API error counts as "not a member".
+Ignored silently: other channels, bots and apps, thread replies, messages with files, and
+posts that @mention Ada (those are commands). Non-members are audited without their text. The
+bot refuses to start if the channel isn't private or Ada isn't in it.
+
+**D84. Expiry = last day shown.** "Expires Fri, Dec 11" means Ada stops at midnight after
+Dec 11 (stored `expires_at`). Rules per spec 3 in `app/updates/expiry.py`: weekday names
+resolve to the next one on or after the posting day ("next Tuesday" = the following week);
+month/day without a year rolls into next year when it's long past; a date already past falls
+back to the default instead of expiring at once; "sat"/"sun" alone aren't weekdays.
+Known quirk: "open Monday through Friday" reads as "until Friday"; the thread reply shows the
+date, and "pin" keeps it. Renew prompt once, 2 days before a default (or renewed) expiry; 🔁 on
+the update or the prompt adds 30 days to max(last day, today). An edit keeps a renewal. The
+kiosk also hides expired updates at query time, so an expiry holds even with the bot down.
+
+**D85. Edit, delete, failure.** An edit re-runs everything and re-confirms. A rejected edit
+leaves the previous version live and says so (spec: "nothing changes"; delete to stop). An
+edit to a post that was rejected or never stored is handled as a new post. A
+`message_changed` with the same text (unfurls, thread reply counts, Ada's own replies) does
+nothing. Delete, tombstone and `@Ada forget <link>` remove and re-index, without Ollama (cached
+vectors), so they work even if the models are down. If re-indexing a post or edit fails, the
+file is rolled back and staff get `index_error`.
+
+**D86. Catch-up at start, no backfill.** At start the bot rebuilds the index, fetches every
+stored update from Slack (`conversations.history`), removes the ones deleted while it was off
+and re-processes the ones edited. If Slack can't be reached, it keeps them. Posts made while
+the bot was off are not picked up (repost them); backfilling would mean confirming old posts
+out of the blue. PM can ask for it.
+
+**D87. Secrets and records.** Tokens live only in `slack_env_file` (`~/ada/.env`): read by
+the bot alone, not Settings, not `os.environ`, masked in every printout (`xoxb-…, 57 chars`).
+`.env` and `.env.*` are gitignored; `.env.example` is the template. `make slack-check` is
+read-only (auth, channel info, history read, app token) and posts nothing. The audit log
+`data/slack/audit.jsonl` (0600, gitignored) keeps who, when, the original text, what was
+stored and the expiry, as the spec asks; `make updates-audit` prints it without any text.
+
+**D88. Commands.** `@Ada pause [reason]` / `resume` write the existing kill-switch file
+(`by: slack:<user id>`); the kiosk sees it within 0.5 s. If config `out_of_order` keeps it on,
+resume says so. `status`: up/paused, chat model, screen (the kiosk's loopback `/healthz`),
+live updates, next to expire. `list`: live updates with expiry and a link. `forget <link>`:
+same as deleting. Anything else: the help line. All of Ada's Slack wording is
+`content/slack_updates.yaml`; the summary prompt is `prompts/update_summary.md` (both ENG
+stand-ins, TODO(designer)).

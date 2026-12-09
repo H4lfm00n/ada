@@ -136,6 +136,24 @@ class Settings(BaseSettings):
     transcripts_dir: str = "data/transcripts"
     transcript_retention_days: int = Field(30, ge=1)
 
+    # Slack updates (M8, SLACK-UPDATES-SPEC). Staff post in one private channel; a separate
+    # process (`make slack-bot`) checks each post and writes data/updates/ + an updates
+    # index; the kiosk re-reads that index when it changes. Tokens are NOT settings: the bot
+    # reads them from slack_env_file only (never logged, never in the repo).
+    slack_enabled: bool = False  # off = the bot refuses to start and the kiosk ignores updates
+    slack_channel_id: str = ""  # usually from slack_env_file (ADA_SLACK_CHANNEL_ID)
+    slack_env_file: str = "~/ada/.env"
+    slack_audit_file: str = "data/slack/audit.jsonl"  # local only, 0600
+    slack_guard_timeout_s: float = Field(15.0, gt=0)  # staff can wait; visitors can't
+    updates_dir: str = "data/updates"  # one Markdown file per live update; never in git
+    updates_index_file: str = "data/rag/updates.json"
+    update_default_ttl_days: int = Field(30, ge=1)
+    update_renew_before_days: int = Field(2, ge=0)  # "react to keep it" prompt
+    update_renew_reaction: str = "repeat"  # 🔁
+    update_score_boost: float = Field(0.05, ge=0, le=0.5)  # ranking only; never opens the gate
+    update_max_chars: int = Field(1500, gt=0)
+    update_sweep_s: float = Field(3600.0, gt=0)  # expiry + renew prompts (also at start)
+
     # Eval judge (M4): offline, local only. Never used for visitor replies. Loaded only
     # after the chat model is unloaded, so the guard is never evicted (D45).
     judge_model: str = "qwen3.8:27b"
@@ -203,6 +221,14 @@ class Settings(BaseSettings):
             rel = f"{docs.name}-{hashlib.sha1(str(docs).encode()).hexdigest()[:8]}"
         slug = re.sub(r"[^A-Za-z0-9]+", "_", rel).strip("_") or "root"
         return self.content_path(self.rag_index_dir) / f"{slug}.json"
+
+    @property
+    def updates_path(self) -> Path:
+        return self.content_path(self.updates_dir)
+
+    @property
+    def updates_index_path(self) -> Path:
+        return self.content_path(self.updates_index_file)
 
     @property
     def model_tags(self) -> dict[str, str]:

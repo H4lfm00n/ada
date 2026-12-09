@@ -213,8 +213,13 @@ def latency_of(r: TurnResult) -> dict[str, float | None]:
 
 
 def suite_settings(settings: Settings, suite: Suite) -> Settings:
+    # Live Slack updates (M8) are off: an eval must not change with today's staff posts.
     return settings.model_copy(
-        update={"lab_docs_dir": suite.lab_docs_dir, "transcripts_enabled": False}
+        update={
+            "lab_docs_dir": suite.lab_docs_dir,
+            "transcripts_enabled": False,
+            "slack_enabled": False,
+        }
     )
 
 
