@@ -166,6 +166,9 @@ async def _slack_check(secrets: SlackSecrets, r: Report) -> None:
         r.line("OK" if member else "FAIL", f"Ada is in the channel: {member}")
     except Exception as exc:
         r.line("FAIL", f"channel info: {_err(exc)}")
+        if "channels:read" in _err(exc):
+            r.line("FAIL", "Slack treats this channel as PUBLIC (it asks for channels:read, which "
+                   "only public channels need). Spec 0.1: make it private.")  # fmt: skip
     try:
         resp = await web.conversations_members(channel=ch, limit=1000)
         r.line("OK", f"channel members (groups:read): {len(resp.get('members') or [])}")
@@ -177,7 +180,7 @@ async def _slack_check(secrets: SlackSecrets, r: Report) -> None:
     except Exception as exc:
         r.line("FAIL", f"read history: {_err(exc)}")
     try:
-        resp = await AsyncWebClient(token=secrets.app_token).apps_connections_open()
+        resp = await AsyncWebClient().apps_connections_open(app_token=secrets.app_token)
         r.line("OK" if resp.get("url") else "FAIL", "app token: Socket Mode connection allowed")
     except Exception as exc:
         r.line("FAIL", f"app token: {_err(exc)}")

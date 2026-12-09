@@ -919,3 +919,32 @@ def test_check_names_the_missing_scope() -> None:
         "Slack says missing_scope (needs scope: groups:read; token has: chat:write,groups:history)"
     )
     assert "groups:read" in NEEDED_SCOPES and "reactions:read" in NEEDED_SCOPES
+
+
+async def test_check_passes_the_app_token_as_a_keyword(tmp_path: Path, monkeypatch) -> None:
+    """GB10 run 2: apps.connections.open takes app_token=..., not the client's token."""
+    from slack_sdk.web.async_client import AsyncWebClient
+
+    from app.slackbot import __main__ as cli
+
+    seen: dict[str, Any] = {}
+
+    async def fake_open(self: AsyncWebClient, *, app_token: str, **kw: Any) -> dict[str, str]:
+        seen["app_token"] = app_token
+        return {"url": "wss://x"}
+
+    async def ok(self: AsyncWebClient, **kw: Any) -> Any:
+        class R(dict):
+            headers = {"x-oauth-scopes": ",".join(cli.NEEDED_SCOPES)}  # noqa: RUF012
+
+        return R(user="ada", team="T", channel={"name": "proj", "is_private": True,
+                                                  "is_member": True}, members=[MEMBER])  # fmt: skip
+
+    for name in ("auth_test", "conversations_info", "conversations_members",
+                 "conversations_history"):  # fmt: skip
+        monkeypatch.setattr(AsyncWebClient, name, ok)
+    monkeypatch.setattr(AsyncWebClient, "apps_connections_open", fake_open)
+    secrets = SlackSecrets("xapp-1-abc", "xoxb-1-abc", CHANNEL, tmp_path / ".env", False)
+    r = cli.Report()
+    await cli._slack_check(secrets, r)
+    assert r.fails == 0 and seen["app_token"] == "xapp-1-abc"

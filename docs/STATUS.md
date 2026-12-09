@@ -85,6 +85,10 @@ _Last updated: 2026-12-09 by ENG (`task/m8-slack-updates`: M8 Slack updates). Be
     accepted, then `missing_scope` on the channel calls. The check now tests each call
     separately and prints the scope Slack asks for; the bot prints it too instead of a traceback.
     Needed bot scopes: app_mentions:read, chat:write, groups:history, groups:read, reactions:read.
+  - **GB10 run 2:** scopes fixed (all 5 granted). Slack then asked for `channels:read` on
+    channel info/members, which only a PUBLIC channel needs: #proj-ada-aistudio is likely
+    public. Asked the PM to make it private (spec 0.1; the bot refuses to start otherwise).
+    Also fixed: the check called apps.connections.open without `app_token=` (my bug).
   - Next: PM runs the GB10 block + Slack checklist; `make eval` must stay green (prompt changed).
     Later (spec): systemd user service with auto-start.
 - **Idle life v2 + goodbye (PM-built, branch `task/pm-idle-v2`, 2026-11-18):** acts every
