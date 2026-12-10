@@ -20,8 +20,10 @@ Idle life (M5a, app/idle.py): while nobody is there, the tick sends `idle_act` e
 content/idle_acts.yaml; any interaction (tap = `wake`, typing, a message) restarts the quiet
 clock. The page stops a running act on its own the moment someone interacts.
 
-Hooks for M6 voice (not built yet): `Kiosk.audio_level(source, level)` and
-`Kiosk.wake(source)` push the events the blob already understands.
+Voice (M6): TTS out (app/voice/speaker.py), tap-to-talk STT, and the "Hey Ada" wake word
+(M6b, app/voice/wake.py). While Ada is idle and silent the page streams the mic with
+`wake_listen {on: true}`; frames are scored and dropped until a detection, which opens the
+same capture a tap does (`Kiosk.wake("word")`), primed with a short pre-roll.
 
 Background loops: the idle clock ("Still there?", then goodbye + reset), the kill-switch
 check (live "out of order", no reload), the Ollama reachability check (error screen), model
@@ -206,6 +208,12 @@ class Kiosk:
         self.stt_failed: str | None = None
         self.capture: Any = None
         self._marks: dict[str, dict[str, float]] = {}
+        # Wake word (M6b): scored only while the page streams for it (`wake_listen`) and Ada
+        # is idle, silent and in service. `_tts_until` = when the audio we sent stops playing.
+        self.wakeword: Any = None  # WakeListener once loaded
+        self.wake_failed: str | None = None
+        self.wake_wanted = False
+        self._tts_until = 0.0
 
     # -- events out ----------------------------------------------------------------------
 
@@ -254,11 +262,23 @@ class Kiosk:
         ws = self.ws
         if ws is None:
             return
+        self._note_tts_audio(data)
         async with self._send_lock:
             try:
                 await ws.send_bytes(data)
             except Exception as exc:
                 log.debug("send bytes failed: %s", exc)
+
+    def _note_tts_audio(self, frame: bytes) -> None:
+        """Half-duplex backstop: no wake scoring while audio we sent may still be playing."""
+        try:
+            n = int.from_bytes(frame[:4], "little")
+            sr = int(json.loads(frame[4 : 4 + n]).get("sr") or 24000)
+            dur = (len(frame) - 4 - n) / 2 / sr
+        except (ValueError, TypeError):
+            return
+        now = time.monotonic()
+        self._tts_until = max(self._tts_until, now) + dur
 
     def _mark(self, turn_id: str, what: str) -> None:
         m = self._marks.get(turn_id)
@@ -328,7 +348,8 @@ class Kiosk:
             "tts": bool(self.speaker),
             "volume": s.tts_volume,
             "stt": s.stt_enabled,
-            "wake_word": s.wake_word_enabled,
+            "wake_word": self.wake_ready(),
+            "wake_resume_s": s.wake_resume_s,
             "constraints": {
                 "echoCancellation": s.voice_echo_cancellation,
                 "noiseSuppression": s.voice_noise_suppression,
@@ -366,13 +387,51 @@ class Kiosk:
                 self.ws = None
 
     async def on_audio(self, data: bytes) -> None:
-        """Mic audio from the page (16 kHz int16 mono). Dropped unless a capture is open."""
+        """Mic audio from the page (16 kHz int16 mono): a capture, the wake word, or dropped."""
         cap = self.capture
-        if cap is None:
+        if cap is not None:
+            end = cap.feed(data)
+            if end is not None and self.capture is cap:
+                await self._end_capture(end)
             return
-        end = cap.feed(data)
-        if end is not None and self.capture is cap:
-            await self._end_capture(end)
+        w = self.wakeword
+        if w is None:
+            return
+        if not self._wake_allowed():
+            if w.armed:
+                w.disarm()
+            return
+        w.arm()
+        det = w.feed(data)
+        if det is not None:
+            await self._on_wake_word(det)
+
+    def wake_ready(self) -> bool:
+        return bool(self.settings.wake_word_enabled and self.wakeword is not None and self.stt)
+
+    def _wake_allowed(self) -> bool:
+        """Score frames only while the page streams for it and Ada is idle, silent, in service."""
+        return (
+            self.wake_wanted
+            and self.wake_ready()
+            and self.vad is not None
+            and self.capture is None
+            and self.turn is None
+            and not self.status.kill_on
+            and self.status.backend_ok
+            and time.monotonic() >= self._tts_until + self.settings.wake_resume_s
+        )
+
+    async def _on_wake_word(self, det: Any) -> None:
+        from app.voice.stt import Capture
+
+        log.info("WAKE score %.2f (threshold %.2f)", det.score, self.settings.wake_threshold)
+        self.on_typing()  # a visitor is here: no idle act, no "Still there?"
+        cap = Capture(self.vad, self.settings)
+        cap.prime(det.preroll, self.settings.wake_tail_ms)
+        self.capture = cap  # frames from here on are the question
+        await self.wake("word")
+        await self.emit({"type": "mic", "on": True, "via": "word"})
 
     async def on_mic_start(self) -> None:
         self._interrupt_idle()
@@ -387,30 +446,38 @@ class Kiosk:
         from app.voice.stt import Capture
 
         self.on_typing()  # keeps the visit alive, no "Still there?" while talking
+        if self.wakeword is not None:
+            self.wakeword.disarm()  # a tap: no pre-roll (nothing from before the tap is used)
         self.capture = Capture(self.vad, self.settings)
-        await self.emit({"type": "mic", "on": True})
+        await self.emit({"type": "mic", "on": True, "via": "tap"})
 
     async def _end_capture(self, reason: str) -> None:
         cap, self.capture = self.capture, None
         if cap is None:
             return
+        if self.wakeword is not None:
+            self.wakeword.cool()  # the end of this capture can't wake her straight back up
         if reason == "end" and (self.turn is not None or self.status.kill_on):
             reason = "busy"
         await self.emit({"type": "mic", "on": False, "reason": reason})
         if reason != "end":
             return
         audio = cap.audio()  # in memory only; dropped when the turn has transcribed it
-        log.info("VOICE heard %.1fs of speech (%.1fs captured)", cap.voiced / 16000,
-                 cap.total / 16000)  # fmt: skip
-        self._start_turn(None, self._voice_turn(audio, cap.t_last_voice))
+        log.info("VOICE heard %.1fs of speech (%.1fs captured%s)", cap.voiced / 16000,
+                 cap.total / 16000, ", wake word" if cap.primed else "")  # fmt: skip
+        self._start_turn(None, self._voice_turn(audio, cap.t_last_voice, wake=cap.primed))
 
-    async def _voice_turn(self, audio: Any, t_eos: float) -> str:
+    async def _voice_turn(self, audio: Any, t_eos: float, *, wake: bool = False) -> str:
         sid = self._live_session()
         t0 = time.monotonic()
         try:
             text = await asyncio.to_thread(self.stt.transcribe, audio)
         finally:
             del audio
+        if wake:  # "hey Ada, what is this lab?" -> "What is this lab?"; pre-wake words dropped
+            from app.voice.wake import strip_wake_phrase, wake_names
+
+            text = strip_wake_phrase(text, wake_names(self.settings))
         if self.turn is not None:
             self._marks[self.turn.id] = {"eos": t_eos, "stt": time.monotonic() - t0}
             while len(self._marks) > 20:
@@ -458,6 +525,10 @@ class Kiosk:
         elif kind == "mic_stop":  # tapped again: done talking (or never started)
             if self.capture is not None:
                 await self._end_capture("end" if self.capture.has_speech else "cancel")
+        elif kind == "wake_listen":  # the page streams (or stops streaming) for the wake word
+            self.wake_wanted = bool(data.get("on"))
+            if not self.wake_wanted and self.wakeword is not None:
+                self.wakeword.disarm()
         elif kind == "tts_playing":  # the page started playing a reply's first audio
             ref = str(data.get("ref") or "")
             self._mark(ref.split(":", 1)[0], "playing")
@@ -666,7 +737,8 @@ class Kiosk:
             await self.emit(cue.event())
 
     async def wake(self, source: str) -> None:
-        """M6 hook: the wake word fired (source "word"). Same as a tap on the page."""
+        """The wake word fired (source "word"): the page does what a tap does (D79 hook)."""
+        self._interrupt_idle()
         self.on_typing()
         await self.emit({"type": "wake", "source": source})
 
@@ -709,6 +781,8 @@ class Kiosk:
         if on:
             if self.speaker:  # the kill switch also mutes Ada (spec 5)
                 self.speaker.flush()
+            if self.wakeword is not None:  # ...stops the wake word...
+                self.wakeword.disarm()
             if self.capture is not None:  # ...and stops listening
                 self.capture = None
                 await self.emit({"type": "mic", "on": False, "reason": "cancel"})
@@ -761,6 +835,22 @@ class Kiosk:
             self.stt_failed = str(exc)
             self.stt = None
             log.error("STT unavailable, typing only: %s", exc)
+            return
+        if s.wake_word_enabled:
+            await self._load_wake()
+        await self.emit({"type": "voice", "voice": self.voice_info()})  # the page re-checks
+
+    async def _load_wake(self) -> None:
+        from app.voice import wake
+
+        s = self.settings
+        try:
+            engine = await asyncio.to_thread(wake.make_wake, s)
+            self.wakeword = wake.WakeListener(engine, s)
+        except Exception as exc:  # tap-to-talk keeps working
+            self.wake_failed = str(exc)
+            self.wakeword = None
+            log.error("wake word unavailable, tap to talk only: %s", exc)
 
     async def stop(self) -> None:
         if self.turn is not None:
@@ -913,6 +1003,7 @@ def create_app(
             "kill_switch": built.kill_switch.is_on(),
             "session_active": kiosk.sid is not None,
             "screen_connected": kiosk.ws is not None,
+            "wake_word": kiosk.wake_ready(),
         }
 
     @app.websocket("/ws")

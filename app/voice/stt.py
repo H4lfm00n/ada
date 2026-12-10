@@ -78,6 +78,23 @@ class Capture:
         self.t_last_voice = time.monotonic()  # when that frame arrived = end of speech
         self.speaking = False
         self.started = time.monotonic()
+        self.start = 0  # samples of pre-roll (the no-speech clock starts after them)
+        self.primed = False  # opened by the wake word with a pre-roll (M6b)
+        self.ignore_until = 0  # voiced samples before this index don't count as the question
+
+    def prime(self, preroll: np.ndarray, tail_ms: int = 0) -> None:
+        """Start from the wake word's pre-roll: kept for transcription, not for endpointing.
+
+        "Hey Ada" itself is in there, so its speech must not count as the question (else a
+        plain "Hey Ada" would end the capture after 700 ms). Neither do voiced frames in the
+        first `tail_ms` after it: that's the end of the name, not the question.
+        """
+        self.primed = True
+        if preroll.size:
+            self.frames.append(preroll.astype(np.float32))
+            self.total = self.start = preroll.size
+        self.ignore_until = self.total + int(tail_ms * SR / 1000)
+        self.last_voice = self.total
 
     @property
     def has_speech(self) -> bool:
@@ -95,6 +112,8 @@ class Capture:
             self.total += FRAME
             if p >= (self.off if self.speaking else self.on):
                 self.speaking = True
+                if self.total <= self.ignore_until:
+                    continue
                 self.voiced += FRAME
                 if self.first_voice is None:
                     self.first_voice = self.total - FRAME
@@ -104,16 +123,16 @@ class Capture:
                 self.speaking = False
             if self.has_speech and self.total - self.last_voice >= self.end_silence:
                 return "end"
-            if not self.has_speech and self.total >= self.no_speech:
+            if not self.has_speech and self.total - self.start >= self.no_speech:
                 return "no_speech"
-            if self.total >= self.max_len:
+            if self.total - self.start >= self.max_len:
                 return "end" if self.has_speech else "no_speech"
         return None
 
     def audio(self) -> np.ndarray:
         """The utterance with 300 ms before the first voiced frame and 250 ms after the last."""
         a = np.concatenate(self.frames) if self.frames else np.zeros(0, dtype=np.float32)
-        lo = max(0, (self.first_voice or 0) - int(0.3 * SR))
+        lo = 0 if self.primed else max(0, (self.first_voice or 0) - int(0.3 * SR))
         hi = min(a.size, self.last_voice + int(0.25 * SR))
         return a[lo:hi]
 

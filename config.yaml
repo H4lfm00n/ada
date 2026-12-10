@@ -86,6 +86,14 @@ kiosk_reduced_motion: false           # true = gentle blob (no spins, skip-marke
 kiosk_idle_acts_file: content/idle_acts.yaml   # designer-owned idle acts (spec 3.1); visual only
 kiosk_idle_enabled: true              # false = the blob just breathes when nobody is there
 
+# --- Wake word "Hey Ada" (M6b, D90-D95) --------------------------------------------------
+# On with `make kiosk-voice` (needs STT). Model: wakeword/hey_ada.onnx (`make wake-train`).
+# While Ada is idle and silent the page streams the mic; frames are scored and dropped, only a
+# 1 s pre-roll is held in memory, and nothing is transcribed before the wake word.
+wake_word_enabled: false
+wake_threshold: 0.5        # TODO(PM): set from `make wake-eval` (its PICK line)
+wake_cooldown_s: 2.0       # no second trigger this soon after one (or after a question)
+
 # --- Transcripts (M3) -------------------------------------------------------------
 # Text only, local only, one JSONL file per visitor, guard decisions included (D37).
 transcripts_enabled: true

@@ -39,6 +39,9 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
 #mic .dot { width: 14px; height: 14px; border-radius: 50%; background: var(--ink-3); }
 #mic.on { color: var(--danger); border-color: #F3C9C4; }
 #mic.on .dot { background: var(--danger); animation: pulse 1s infinite; }
+/* wake word only (M6b): dim, steady; nothing is transcribed in this state */
+#mic.wake { color: var(--ink-3); border-color: var(--line); opacity: .8; }
+#mic.wake .dot { background: var(--accent); opacity: .45; }
 @keyframes pulse { 50% { opacity: .35; } }
 
 /* (4) status word */

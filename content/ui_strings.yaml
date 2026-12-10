@@ -26,6 +26,11 @@ strings:
   # --- mic indicator (spoken mode; hidden in screen mode, see header) ---
   mic_off: Mic off
   mic_on: Listening
+  # TODO(designer): ENG stand-ins, PM wording (M6b wake word). Two mic states in spoken mode:
+  #   mic_wake (dim): only the "Hey Ada" detector hears; nothing is transcribed or kept.
+  #   mic_on (bright): Ada is transcribing the visitor's question.
+  mic_wake: "Say “Hey {{bot_name}}”"
+  mic_on_spoken: "Listening…"
   # --- out of order ---
   rest_title: "{{bot_name}} is resting"
   rest_body: Back soon. A lab member can help you in the meantime.

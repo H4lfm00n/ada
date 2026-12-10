@@ -129,7 +129,26 @@ class Settings(BaseSettings):
     voice_echo_cancellation: bool = True  # browser getUserMedia constraints (spec 1.3a)
     voice_noise_suppression: bool = True
     voice_auto_gain: bool = True
-    wake_word_enabled: bool = False  # M6b, next week; Kiosk.wake("word") is the hook
+    # Wake word (M6b, D90-D95). On with `make kiosk-voice`; needs stt_enabled. While Ada is
+    # idle and silent the page streams the mic; the detector scores each frame and drops it.
+    wake_word_enabled: bool = False
+    wake_engine: Literal["livekit", "openwakeword"] = "livekit"
+    wake_model_file: str = "wakeword/hey_ada.onnx"  # trained from wakeword/hey_ada.yaml
+    # Chosen from `make wake-eval` (false accepts per hour vs miss rate). TODO(PM): confirm.
+    wake_threshold: float = Field(0.5, gt=0, lt=1)
+    wake_cooldown_s: float = Field(2.0, ge=0, le=30)  # no second trigger this soon after one
+    # Audio kept from just before the detection, so "Hey Ada, what is this lab?" in one breath
+    # keeps its first words. In memory only; the transcript drops "hey Ada" and anything before.
+    wake_preroll_s: float = Field(1.0, ge=0, le=3)
+    # Voiced frames this soon after the detection are the tail of "Ada", not the question.
+    wake_tail_ms: int = Field(250, ge=0, le=1000)
+    # The page waits this long after Ada's audio ends before streaming for the wake word
+    # again (room echo); the server drops wake frames for this long after the audio it sent.
+    wake_resume_s: float = Field(0.6, ge=0, le=5)
+    # Extra spellings STT may give for the name in "hey <name>" (bot_name is always included).
+    wake_transcript_names: list[str] = Field(
+        default_factory=lambda: ["ada", "aida", "ayda", "aide", "ada's", "eda", "ida", "ader"]
+    )
 
     # Transcripts (M3): text only, one JSONL file per visitor, on this machine only.
     transcripts_enabled: bool = True
@@ -204,6 +223,8 @@ class Settings(BaseSettings):
         # DES54: when Ada speaks, the prompt writes for the ear and the UI uses voice copy.
         if self.tts_enabled and self.output_mode != "spoken":
             self.output_mode = "spoken"
+        if self.wake_word_enabled and not self.stt_enabled:  # nothing to wake up into
+            self.wake_word_enabled = False
         return self
 
     def content_path(self, rel: str) -> Path:

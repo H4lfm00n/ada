@@ -1,4 +1,4 @@
-PHONY_M5 := kiosk kiosk-browser kiosk-autostart-status kiosk-voice voice-setup voice-probe
+PHONY_M5 := kiosk kiosk-browser kiosk-autostart-status kiosk-voice voice-setup voice-probe wake-train wake-check wake-eval
 PHONY_M8 := slack-bot slack-check updates-list updates-audit
 PHONY_M3 := kill-on kill-off kill-status admin transcripts-prune m3-probe m3-latency
 .PHONY: $(PHONY_M3) $(PHONY_M5) $(PHONY_M8) setup health health-quick bench chat chat-demo ingest ingest-fixtures rag-search rag-probe rag-check rag-check-fixtures rag-diagnose ingest-report prefill-probe chat-lab run test test-gb10 lint format eval eval-lint help
@@ -31,9 +31,12 @@ help:
 	@echo "m3-probe     attack prompts from evals/redteam.yaml: input/output guard decisions"
 	@echo "m3-latency   first-word time with both guards on (sequential vs parallel retrieval)"
 	@echo "kiosk        the lab screen: web UI + websocket on kiosk_host:kiosk_port (default 127.0.0.1:8080)"
-	@echo "kiosk-voice  the kiosk with voice on (ADA_TTS_ENABLED=1 ADA_STT_ENABLED=1); logs VOICE latency lines"
+	@echo "kiosk-voice  the kiosk with voice on: TTS, STT, \"Hey Ada\" wake word; logs VOICE + WAKE lines"
 	@echo "voice-setup  download Kokoro TTS, Silero VAD, Parakeet STT into data/voice/ (once)"
 	@echo "voice-probe  TTS + STT timings on this machine, no mic needed"
+	@echo "wake-check   wake-word trainer environment only: GPU, LiveKit credentials, disk"
+	@echo "wake-train   train the \"Hey Ada\" wake word from wakeword/hey_ada.yaml -> wakeword/hey_ada.onnx"
+	@echo "wake-eval    false accepts per hour + miss rate per threshold; picks wake_threshold (ARGS=--quick)"
 	@echo "kiosk-browser  open the kiosk full screen in Chromium kiosk mode (waits for the server)"
 	@echo "kiosk-autostart-status  is start-on-boot installed? (install: scripts/kiosk-autostart.sh install)"
 	@echo "slack-check  Slack tokens, channel, membership (read-only, posts nothing)"
@@ -118,7 +121,16 @@ kiosk:
 	$(PY) -m app.server
 
 kiosk-voice:
-	ADA_TTS_ENABLED=1 ADA_STT_ENABLED=1 $(PY) -m app.server
+	ADA_TTS_ENABLED=1 ADA_STT_ENABLED=1 ADA_WAKE_WORD_ENABLED=1 $(PY) -m app.server
+
+wake-check:
+	scripts/train-wakeword.sh check
+
+wake-train:
+	scripts/train-wakeword.sh
+
+wake-eval:
+	$(UV) run --group wake-eval python -m app.voice.wake_eval $(ARGS)
 
 voice-setup:
 	$(PY) -m app.voice.setup $(ARGS)

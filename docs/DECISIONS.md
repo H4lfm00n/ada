@@ -1238,3 +1238,62 @@ the channel type: public = `channels:read`, `channels:history` + event `message.
 (private = `groups:read`, `groups:history` + `message.groups`); `make slack-check` checks the
 right set. Consequence to keep in mind: anyone who can join the channel can update Ada, so
 the channel's join rules are now the gate.
+
+## 2026-12-10 · M6b wake word "Hey Ada" (`task/m6b-wake-word`, ENG)
+
+**D90. Runtime: livekit-wakeword v2, ONNX on one CPU thread (PM decision 1).** The runtime
+package needs only numpy + onnxruntime (both already here, aarch64 wheels); it also switches off
+onnxruntime's arm64 KleidiAI convolution kernels, which give wrong results for batch-1 models on
+some versions. Measured in the sandbox with LiveKit's stock `hey_jarvis` model on Kokoro speech:
+~15 ms of CPU per second of audio, fires within ~0.1 s of the end of the phrase. `app/voice/wake.py`
+wraps it behind a two-method engine (`score`, `reset`); `wake_engine: openwakeword` is the
+fallback (also checked against its stock model). Missing or broken model = tap to talk only.
+
+**D91. Training: `wakeword/hey_ada.yaml` -> `wakeword/hey_ada.onnx` (committed, ~7 MB).**
+`make wake-train` installs the trainer as a uv tool (Python 3.12, torch CUDA 13 from PyPI, which
+ships aarch64 wheels), so torch never enters the kiosk's .venv. Found while building: v2 makes
+its synthetic speech with **LiveKit Inference TTS**, so training needs a LiveKit Cloud project
+(credentials in `wakeword/.env.local`, gitignored). Only text goes out (the phrase, look-alikes,
+generic sentences); nothing from visitors. Told the PM at the start of the task; openWakeWord
+(local Piper TTS) is the alternative if the PM doesn't want the account. Pronunciation pinned to
+ARPAbet `EY1 D AH0` (AY-duh). Look-alikes: the PM's seven plus names and phrases a lab hears or
+Ada says ("hey Ava", "hey Adam", "I'm Ada", "ask Ada", ...). Bare "Ada" is NOT a training
+negative (a weak "hey" would then cost recall) but the eval measures it. 2x the default clips.
+Colab/x86 recipe in `wakeword/README.md` if the GB10 install fights aarch64 for > ~1 h.
+
+**D92. Streaming and the one-breath question.** In spoken mode with the wake word on, the page
+keeps the mic open while Ada is idle and silent and sends `wake_listen {on}`; the server scores
+each 32 ms frame and drops it. The only audio held is a rolling **pre-roll of 1 s**
+(`wake_preroll_s`), in memory. No STT runs before a detection. On a detection the server itself
+opens the capture (no round trip, so no frames are lost), primed with the pre-roll, and sends
+`wake {source:"word"}` + `mic {on, via:"word"}`; the page does what a tap does. Endpointing
+ignores the pre-roll and the first 250 ms after the detection (`wake_tail_ms`, the end of "Ada"),
+so a plain "Hey Ada" waits for the question (closes after `stt_no_speech_s` of silence) instead of
+answering "didn't catch that". The transcript loses "hey Ada" and anything said before it
+(`strip_wake_phrase`, spellings in `wake_transcript_names`) before it is logged, shown on the
+staff panel or sent to the guard. A tap uses no pre-roll.
+
+**D93. Half-duplex and cooldown.** The page stops streaming on `turn_start`, `say` and while
+anything is speaking, and resumes `wake_resume_s` (0.6 s) after Ada's audio ends. Backstop on the
+server: frames are dropped unscored during a turn, a capture, the kill switch, an Ollama outage,
+and until the audio already sent to the page has had time to play (+0.6 s). The kill switch also
+stops the mic tracks on the page. Cooldown `wake_cooldown_s` (2 s) after every detection and after
+every capture. Follow-ups still need "Hey Ada" or a tap (spec 1.3.3's 8 s follow-up window is not
+built; see STATUS).
+
+**D94. `make wake-eval`.** Same 512-sample frames as the kiosk. Wake clips: "Hey Ada" (+ two
+one-breath questions) in all 28 English Kokoro voices at 3 speeds, clean and with babble at
+10 dB; held out from training (LiveKit voices). Look-alikes: 23 phrases x 28 voices. Negatives:
+LibriSpeech test-clean + test-other (~10.5 h, utterances that say "Ada" left out; downloaded once
+into data/wake_eval/), 1 h of babble/pink/brown noise, and Ada's own voice saying every canned
+line. Sweep 0.05-0.95; **pick = the lowest threshold with <= 0.5 false accepts/h on speech and on
+noise, <= 5 % look-alikes overall and <= 10 % for each PM word.** Limits: synthetic voices and
+read speech, not the lab; the PM's live checklist is the real test. Threshold stays 0.5 (the
+library's calibrated default) until the GB10 run.
+
+**D95. Browser.** `scripts/kiosk-browser.sh` adds `--autoplay-policy=no-user-gesture-required`
+and `--use-fake-ui-for-media-stream` (the fresh profile would otherwise ask for the mic on every
+launch; this browser only ever opens the kiosk page; always-on mic approved, spec 8.5). On the
+Mac through the tunnel, Chrome asks once for the mic on localhost:8080. UI copy: `mic_wake`
+(dim "Say “Hey Ada”") and `mic_on_spoken` ("Listening…") are ENG stand-ins with the PM's
+wording, TODO(designer).

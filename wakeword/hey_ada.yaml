@@ -1,0 +1,47 @@
+# "Hey Ada" wake word (M6b): training config for livekit-wakeword v2 (D91).
+# Train with `make wake-train` (scripts/train-wakeword.sh); it writes wakeword/hey_ada.onnx,
+# which the kiosk loads (config wake_model_file). Keys: livekit-wakeword's WakeWordConfig;
+# unknown keys are refused, so keep comments out of the values. All training speech is
+# synthetic (LiveKit Inference TTS + public speech/noise corpora); nothing from visitors.
+wakeword: hey ada
+model_name: hey_ada
+language: en
+
+# Ada is AY-duh (PHASE2-SPEC 8.2), ARPAbet EY1 D AH0. Pinned so phoneme-steered voices never
+# say AH-duh or EYE-duh. (Ada's own TTS, Kokoro, already says AY-duh: D74.)
+pronunciations:
+  ada: EY1 D AH0
+
+# Close-sounding phrases the model must NOT fire on (English adds its own on top). The PM's
+# list first, then names and words a lab visitor or Ada herself says a lot. None of them may
+# contain "hey ada" itself (the trainer refuses that).
+hard_negatives:
+  - hey data
+  - hey Ida
+  - hey Aida
+  - Ida
+  - Aida
+  - Canada
+  - Nevada
+  - radar
+  - header
+  - hey Ava
+  - hey Aidan
+  - hey Adam
+  - hey Hayden
+  - hey there
+  - heyday
+  - hey Eda
+  - I'm Ada
+  - ask Ada
+  - hey, they did a
+
+# Twice the default speech: more voices saying the phrase, and more look-alikes, because false
+# triggers in a loud lab are the failure the PM cares about (spec 1.3).
+n_positive: 1000
+n_confusable: 1000
+n_sentence: 300
+
+steps: 5000
+target_fpph: 0.5
+plan: build

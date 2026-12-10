@@ -24,6 +24,9 @@ fi
 echo "waiting for the kiosk server at $HEALTH ..."
 until curl -fsS --max-time 2 "$HEALTH" >/dev/null 2>&1; do sleep 2; done
 
+# Voice (M6b, D95): Ada's audio may play and the wake-word mic may start without a tap, and the
+# mic permission is granted without a prompt (fresh profile = it would ask on every launch).
+# This page is the only one this browser opens; the always-on mic is approved (spec 8.5).
 # A fresh profile each launch: no history, no "restore pages?" bubble, no stored data.
 PROFILE="$(mktemp -d "${TMPDIR:-/tmp}/ada-kiosk-XXXXXX")"
 trap 'rm -rf "$PROFILE"' EXIT
@@ -39,4 +42,6 @@ echo "opening $URL with $BROWSER (Alt+F4 to leave)"
   --disable-pinch --overscroll-history-navigation=0 \
   --password-store=basic \
   --check-for-update-interval=31536000 \
+  --autoplay-policy=no-user-gesture-required \
+  --use-fake-ui-for-media-stream \
   "$@"

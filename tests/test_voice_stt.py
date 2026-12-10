@@ -116,7 +116,7 @@ def test_spoken_question_goes_through_the_guarded_pipeline(voice_kiosk: Any) -> 
         assert hello["voice"]["stt"] is True and hello["voice"]["wake_word"] is False
         assert hello["ui_strings"]["talk_idle_tap"]  # tap-only copy until the wake word
         ws.send_json({"type": "mic_start"})
-        assert _events(ws, "mic")[-1] == {"type": "mic", "on": True}
+        assert _events(ws, "mic")[-1] == {"type": "mic", "on": True, "via": "tap"}
         ws.send_bytes(pcm(0.5, 0.0) + pcm(1.2, 0.3))
         ws.send_bytes(pcm(1.0, 0.0))
         ev = _events(ws, "turn_end")

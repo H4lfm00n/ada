@@ -8,9 +8,8 @@
 // nodes only (never innerHTML), so nothing in a reply can become markup.
 // Nothing is kept in browser storage. Reload = idle.
 //
-// Not built yet, hooks only:
-//   M6 voice: `audio_level {source, level}` feeds the blob; `wake {source}` from the server
-//             (wake word) does what a tap does; `mic {on}` drives the mic indicator.
+// Voice (M6): `audio_level {source, level}` feeds the blob; `wake {source:"word"}` from the
+//             server ("Hey Ada" heard) does what a tap does; `mic {on}` drives the mic indicator.
 //   M5b cards: drawn by cards.js, decided by the server (app/cards.py); card lines Ada says
 //             outside a reply arrive as `say {text, source}` and are captioned.
 import { createBlob, ACT_IDS } from './blob.js';
@@ -77,7 +76,10 @@ let conn = 'connecting';          // connecting | ok | reconnecting | lost | rep
 let backendOk = true;
 let sessionActive = false;        // a visitor has talked since the last reset
 let turnOpen = false, turnId = null, turnSafety = false;
-let micOpen = false;              // only real audio capture (M6) turns the indicator on
+// Mic (M6b): off | wake (streaming for "Hey Ada" only, scored and dropped server-side) |
+// capture (the question, transcribed). Only capture is "Listening…"; wake is a dim hint.
+let micMode = 'off';
+let wakeStreaming = false;        // frames go to the wake detector right now
 
 const STATUS_WORD = { listening: 'status_listening', thinking: 'status_thinking',
   reconnecting: 'status_reconnecting', lost: 'status_connection_lost' };
@@ -107,8 +109,10 @@ function renderTalk() {
   $('talk').setAttribute('aria-label', (S[key] || '').replace(/\*\*/g, ''));
 }
 function renderMic() {
-  $('mic').classList.toggle('on', micOpen);
-  $('mictext').textContent = (micOpen ? S.mic_on : S.mic_off) || '';
+  const st = micMode === 'capture' ? 'on' : micMode === 'wake' && wakeStreaming ? 'wake' : 'off';
+  $('mic').classList.toggle('on', st === 'on');
+  $('mic').classList.toggle('wake', st === 'wake');
+  $('mictext').textContent = (st === 'on' ? S.mic_on : st === 'wake' ? (S.mic_wake || S.mic_off) : S.mic_off) || '';
 }
 const blocked = () => ooo || conn === 'lost' || conn === 'replaced' || conn === 'reconnecting' || !backendOk;
 
@@ -184,7 +188,7 @@ const speaking = () => !!speakingTimer || queue.length > 0 || audioBusy();
 // caption until its audio starts; then its words light up over the real audio length.
 // The blob pulses with the real output level. Nothing is stored; buffers are dropped
 // after playing. Volume never goes above the server's cap (config tts_volume).
-let voice = { tts: false, stt: false, volume: 0.8, constraints: {} };
+let voice = { tts: false, stt: false, wake_word: false, wake_resume_s: 0.6, volume: 0.8, constraints: {} };
 const TTS_WAIT_MS = 8000;      // the next line's audio hasn't started by then: caption it silently
 let actx = null, outGain = null, analyser = null, nextAt = 0, levelRaf = 0;
 const pend = new Map();        // ref -> {text, bold, node, words, said, timer, started}
@@ -300,20 +304,31 @@ function checkAudioDone() {
   blob.talking(false); blob.level(0, 'tts');
   onSpeechDone();
 }
-// ---------------------------------------------------------------- Ada's ears (M6b, tap-to-talk)
-// A tap (or space) opens the mic; the page streams 16 kHz int16 frames to the server, whose
-// VAD decides when the visitor is done and sends `mic {on:false, reason}`. Half-duplex: the
-// mic never opens while Ada thinks or talks. The indicator is on only while capturing, and
-// the tracks are stopped after every question (no always-open mic). Nothing is recorded.
-let mic = null, micWanted = false, lastHeard = '';
+// ---------------------------------------------------------------- Ada's ears (M6b)
+// Tap (or space) opens the mic for one question; the page streams 16 kHz int16 frames to the
+// server, whose VAD decides when the visitor is done and sends `mic {on:false, reason}`.
+// Wake word (voice.wake_word): while Ada is idle and silent the mic stays open and the frames
+// go to the server's "Hey Ada" detector (`wake_listen {on}`), which scores and drops them;
+// on a detection the server opens the capture itself and sends `wake` + `mic {on, via:"word"}`.
+// Half-duplex: nothing is streamed while Ada thinks or talks, or for wake_resume_s after her
+// audio ends (her own name would wake her through laptop speakers). The kill switch and a lost
+// connection stop the mic tracks entirely. Without the wake word the tracks are stopped after
+// every question, as before. Nothing is recorded on this side either.
+let mic = null, tapWanted = false, lastHeard = '', wakeBroken = false, quietSince = 0;
+let micGen = 0, micOpening = null;
 const useMic = () => mode === 'spoken' && !!voice.stt && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
-async function startMic() {
-  if (mic) return true;
-  micWanted = true;
+const useWake = () => useMic() && !!voice.wake_word && !wakeBroken;
+function ensureMic() {   // the open mic stream + worklet; frames are sent per micMode
+  if (mic) return Promise.resolve(true);
+  if (!micOpening) micOpening = openMic().finally(() => { micOpening = null; });
+  return micOpening;
+}
+async function openMic() {
+  const gen = micGen;
   let stream = null, ctx = null;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: { ...(voice.constraints || {}), channelCount: 1 } });
-    if (!micWanted) { stream.getTracks().forEach(t => t.stop()); return false; }
+    if (gen !== micGen) throw new Error('cancelled');
     let src;
     try {   // a 16 kHz context: the browser resamples the mic properly
       ctx = new AudioContext({ sampleRate: 16000 });
@@ -325,36 +340,93 @@ async function startMic() {
       await ctx.audioWorklet.addModule('mic-worklet.js');
       src = ctx.createMediaStreamSource(stream);
     }
-    if (!micWanted) throw new Error('cancelled');
+    if (gen !== micGen) throw new Error('cancelled');
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});   // resumed on the next tap otherwise
     const node = new AudioWorkletNode(ctx, 'ada-mic');
     const sink = ctx.createGain(); sink.gain.value = 0;   // keeps the graph pulled; no monitoring
-    send({ type: 'mic_start' });
     node.port.onmessage = ev => {
       if (!mic || mic.node !== node) return;
-      if (ws && ws.readyState === WebSocket.OPEN) ws.send(ev.data.pcm);
+      const live = micMode === 'capture' || (micMode === 'wake' && wakeStreaming);
+      if (live && ws && ws.readyState === WebSocket.OPEN) ws.send(ev.data.pcm);
       if (view === 'listening') blob.level(Math.min(1, ev.data.rms * 8), 'mic');
     };
     src.connect(node); node.connect(sink); sink.connect(ctx.destination);
     mic = { stream, ctx, node };
-    micOpen = true; renderMic();
     return true;
   } catch (err) {
     if (stream) stream.getTracks().forEach(t => t.stop());
     if (ctx) ctx.close().catch(() => {});
-    if (micWanted) console.warn('mic unavailable:', err && err.name);
+    if (gen === micGen) console.warn('mic unavailable:', err && err.name);
     return false;
   }
 }
-function stopMic(tellServer) {
-  micWanted = false;
-  if (!mic) return;
-  const m = mic; mic = null;
-  try { m.node.port.onmessage = null; m.node.disconnect(); } catch (_) { /* gone */ }
-  m.stream.getTracks().forEach(t => t.stop());
-  m.ctx.close().catch(() => {});
-  micOpen = false; renderMic();
-  if (tellServer) send({ type: 'mic_stop' });
+// Browsers may start an audio context suspended until a gesture: any tap or key resumes it.
+['pointerdown', 'keydown'].forEach(t => document.addEventListener(t, () => {
+  if (mic && mic.ctx.state === 'suspended') mic.ctx.resume().catch(() => {});
+}, true));
+async function startMic() {   // a tap: open (or reuse) the mic and capture one question
+  if (micMode === 'capture') return true;
+  tapWanted = true;
+  const ok = await ensureMic();
+  if (!tapWanted) return false;   // tapped again (cancel) or stopped meanwhile
+  tapWanted = false;
+  if (!ok) return false;
+  setWakeStreaming(false);
+  micMode = 'capture'; renderMic();
+  send({ type: 'mic_start' });
+  return true;
 }
+function stopMic(tellServer) {   // tracks off: kill switch, connection lost, no wake word
+  tapWanted = false; micGen++;
+  const wasCapture = micMode === 'capture';
+  setWakeStreaming(false);
+  micMode = 'off';
+  if (mic) {
+    const m = mic; mic = null;
+    try { m.node.port.onmessage = null; m.node.disconnect(); } catch (_) { /* gone */ }
+    m.stream.getTracks().forEach(t => t.stop());
+    m.ctx.close().catch(() => {});
+  }
+  renderMic();
+  if (tellServer && wasCapture) send({ type: 'mic_stop' });
+}
+function endCapture(tellServer) {   // the question is over: back to wake listening, or mic off
+  if (micMode !== 'capture') return;
+  if (tellServer) send({ type: 'mic_stop' });
+  if (useWake() && mic) { micMode = 'wake'; renderMic(); syncWake(); } else stopMic(false);
+}
+function setWakeStreaming(on) {
+  if (on === wakeStreaming) return;
+  wakeStreaming = on;
+  send({ type: 'wake_listen', on });
+  renderMic();
+}
+// Stream for the wake word only while nobody is mid-question and Ada is idle and silent.
+let wakeOpening = false;
+function wakeAllowed() {
+  if (!useWake() || blocked() || turnOpen || speaking()) return false;
+  if (micMode === 'capture' || tapWanted || view === 'thinking' || view === 'waking') return false;
+  return performance.now() - quietSince >= (+voice.wake_resume_s || 0) * 1000;
+}
+function syncWake() {
+  if (speaking() || turnOpen) quietSince = performance.now();
+  const ok = wakeAllowed();
+  if (!ok) {
+    if (micMode === 'wake') setWakeStreaming(false);
+    if (micMode === 'wake' && (blocked() || !useWake())) stopMic(false);
+    return;
+  }
+  if (micMode === 'wake') { setWakeStreaming(true); return; }
+  if (micMode !== 'off' || wakeOpening) return;
+  wakeOpening = true;
+  ensureMic().then(got => {
+    wakeOpening = false;
+    if (!got) { if (!mic) { wakeBroken = true; renderTalk(); } return; }   // denied: tap still works
+    if (micMode === 'off') micMode = 'wake';
+    syncWake();
+  });
+}
+setInterval(syncWake, 200);
 
 function captionLine(e, bold) {   // a sentence or card line: spoken (tts) or paced captions
   if (e.tts && voice.tts && e.ref) { audioOut(); holdCaption(e.ref, e.text, bold); }
@@ -491,11 +563,19 @@ function unblock() { if (!blocked()) toIdle(); else renderBlocked(); }
 function wake(source, { tell = true } = {}) {
   stopIdleAct();
   if (blocked()) return;
-  if (mic || micWanted) {   // tapped again while listening: "I'm done"
-    const open = !!mic;
-    stopMic(open);
+  if (source === 'word') {   // the server heard "Hey Ada" and is already capturing the question
+    clearTimeout(idleLater); idleLater = null; stopStill(); afterSpeech = null;
+    clearCaptions(); setView('waking');
+    setWakeStreaming(false); micMode = 'capture'; renderMic();
+    clearTimeout(wakeTimer);
+    wakeTimer = setTimeout(() => { if (view === 'waking') startListening(); }, 250);
+    return;
+  }
+  if (micMode === 'capture' || tapWanted) {   // tapped again while listening: "I'm done"
+    const open = micMode === 'capture';
+    tapWanted = false;
     if (open && (view === 'listening' || view === 'waking')) setView('thinking');   // the server decides
-    else if (!open) toRest();
+    if (open) endCapture(true); else toRest();
     return;
   }
   if (tell) send({ type: 'wake', source });
@@ -506,8 +586,8 @@ function wake(source, { tell = true } = {}) {
   if (useMic()) {
     audioOut();   // this tap also unlocks Ada's voice
     startMic().then(ok => {
-      if (ok) { if (view === 'waking') startListening(); else stopMic(true); return; }
-      if (micWanted || view === 'waking') { micWanted = false; voice.stt = false; renderTalk(); openTyping(); startListening(); }
+      if (ok) { if (view === 'waking') startListening(); else endCapture(true); return; }
+      if (view === 'waking') { voice.stt = false; renderTalk(); openTyping(); startListening(); }
     });
     return;
   }
@@ -528,6 +608,7 @@ const handlers = {
     if (e.output_mode) { mode = e.output_mode === 'spoken' ? 'spoken' : 'screen'; applyMode(); }
     voice = { ...voice, ...(e.voice || {}) };
     if (outGain) outGain.gain.value = Math.max(0, Math.min(1, +voice.volume || 0));
+    if (!voice.wake_word && micMode === 'wake') stopMic(false);
     renderCopy();
     pingS = e.ping_s || 10; warnBeforeS = e.warn_before_s || 30;
     forceReduced = !!e.reduced_motion; applyMotion();
@@ -536,7 +617,8 @@ const handlers = {
     toIdle();
   },
   turn_start(e) {
-    if (mic) stopMic(true);
+    if (micMode === 'capture') endCapture(true);
+    setWakeStreaming(false);   // half-duplex: nothing streams while Ada thinks or talks
     clearTimeout(idleLater); idleLater = null; afterSpeech = null;
     stopIdleAct(); stopStill(); clearCaptions(); clearTimeout(listenTimer);
     turnOpen = true; turnId = e.turn_id; turnSafety = false; sessionActive = true;
@@ -574,7 +656,7 @@ const handlers = {
     else toIdle();
   },
   out_of_order(e) {
-    if (e.on) { cards.hide(); stopMic(false); ooo = true; turnOpen = false; micOpen = false; renderMic(); renderBlocked(); }
+    if (e.on) { cards.hide(); stopMic(false); ooo = true; turnOpen = false; renderBlocked(); }
     else { ooo = false; unblock(); }
   },
   backend(e) { backendOk = !!e.ok; if (backendOk) unblock(); else renderBlocked(); },
@@ -587,10 +669,17 @@ const handlers = {
     blob.level(e.level, e.source);
   },
   wake(e) { wake(e.source || 'word', { tell: false }); },
+  voice(e) {   // the server finished loading STT / the wake word (or one of them failed)
+    voice = { ...voice, ...(e.voice || {}) };
+    if (!voice.wake_word && micMode === 'wake') stopMic(false);
+    renderTalk(); renderMic(); syncWake();
+  },
   mic(e) {   // the server ends a capture: done talking, nothing said, busy, or no STT
-    if (e.on) return;
-    stopMic(false);
-    if (e.reason === 'end') { if (view === 'listening' || view === 'waking') setView('thinking'); return; }
+    if (e.on) { if (e.via === 'word' && micMode !== 'capture') { micMode = 'capture'; renderMic(); } return; }
+    // "thinking" first, so the mic doesn't flash back to wake listening before turn_start
+    if (e.reason === 'end' && (view === 'listening' || view === 'waking')) setView('thinking');
+    endCapture(false);
+    if (e.reason === 'end') return;
     if (e.reason === 'unavailable') { voice.stt = false; renderTalk(); openTyping(); return; }
     if (e.reason === 'busy') showHint();
     if (view === 'listening' || view === 'waking' || view === 'thinking') toRest();
@@ -601,7 +690,7 @@ const handlers = {
   card_state(e) { cards.state(e.id, e.state, e); },
   // A card line Ada says outside a reply ("Did you scan it?", "Nice, see you in there!"):
   // captioned like any sentence (TTS speaks it later, M6a). Inside a reply it's a `sentence`.
-  say(e) { if (!blocked() && e.text) { stopIdleAct(); captionLine(e, false); } },
+  say(e) { if (!blocked() && e.text) { stopIdleAct(); setWakeStreaming(false); captionLine(e, false); } },
   tts_skip(e) { silentCaption(e.ref); },
   card_mini(e) { cards.mini(e.id); },
   hide_card(e) { cards.hide(e.id); },
@@ -630,7 +719,7 @@ function connect() {
   };
   sock.onclose = ev => {
     if (ws !== sock) return;
-    ws = null; turnOpen = false; stopMic(false);
+    ws = null; turnOpen = false; stopMic(false); wakeStreaming = false;
     if (ev.code === 4001) { conn = 'replaced'; renderBlocked(); return; }   // a newer screen took over
     if (conn === 'ok') conn = 'connecting';   // reconnecting after 3 s, lost after 30 s
     if (!downSince) {
@@ -769,7 +858,7 @@ if (DEBUG) {
       if (simMic) { clearInterval(simMic); simMic = null; }
       else simMic = setInterval(() => blob.level(.3 + .3 * Math.abs(Math.sin(Date.now() / 380)), 'mic'), 100);
     }, 'simmic'],
-    ['Mic indicator', () => { micOpen = !micOpen; renderMic(); }, 'mic'],
+    ['Mic indicator', () => { micMode = micMode === 'off' ? 'capture' : micMode === 'capture' ? 'wake' : 'off'; wakeStreaming = micMode === 'wake'; renderMic(); }, 'mic'],
     ['Reduced motion', () => { forceReduced = !forceReduced; applyMotion(); }, 'reduced'],
   ]);
   const info = document.createElement('div'); info.className = 'row note'; panel.appendChild(info);
@@ -779,12 +868,13 @@ if (DEBUG) {
       const k = b.dataset.key || '';
       b.classList.toggle('on', k === 's:' + view || k === 'a:' + blob.acting
         || (k === 'showing' && showingOn) || (k === 'simmic' && !!simMic)
-        || (k === 'mic' && micOpen) || (k === 'reduced' && reduced));
+        || (k === 'mic' && micMode !== 'off') || (k === 'reduced' && reduced));
     });
   };
   setInterval(() => {
     info.textContent = `${blob.fps()} fps · ${blob.cpuMs()} ms/frame · view ${view} · blob ${blob.current}`
       + (blob.acting ? ` · act ${blob.acting}` : '') + ' · forced states are visual only'
+      + ` · mic ${micMode}${wakeStreaming ? ' (wake)' : ''}`
       + (lastHeard ? ` · heard: “${lastHeard}”` : '');
     debugSync();
   }, 500);

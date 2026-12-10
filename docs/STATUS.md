@@ -1,7 +1,7 @@
 # Project status
 
 _Every task starts by reading this file and ends by updating it._
-_Last updated: 2026-12-09 by ENG (`task/m8-slack-updates`: M8 Slack updates). Before that 2026-11-18 by ENG (`task/mvp-ready`: cards server half, screen mode, merged with DES MVP fixes).
+_Last updated: 2026-12-10 by ENG (`task/m6b-wake-word`: M6b "Hey Ada" wake word). Before that 2026-12-09 by ENG (`task/m8-slack-updates`: M8 Slack updates).
 
 ## Machine (from PM diagnostics, 2026-10-28)
 - GB10, aarch64, Ubuntu 24.04.4, driver 580.173.02 / CUDA 13.0, 121 GiB RAM visible.
@@ -62,6 +62,30 @@ _Last updated: 2026-12-09 by ENG (`task/m8-slack-updates`: M8 Slack updates). Be
     Sandbox: ruff clean, 151 pass, 4 gb10 skipped.
 
 ## In progress
+- **M6b wake word "Hey Ada" (branch `task/m6b-wake-word`, from `main` @ 8662f3c, 2026-12-10).**
+  Decisions D90-D95. Sandbox: ruff clean, 586 pass (33 new), 1 skipped until the model exists.
+  **Not yet run on the GB10; the model is not trained yet** (`wakeword/hey_ada.onnx` missing ->
+  the kiosk runs tap-to-talk only, as before).
+  - Runtime: `app/voice/wake.py` (livekit-wakeword ONNX, 1 CPU thread; openWakeWord fallback).
+    The page streams the mic while Ada is idle and silent (`wake_listen`), the server scores and
+    drops frames, 1 s pre-roll in memory only, no STT before the wake word. Detection opens the
+    same capture as a tap, primed with the pre-roll; "Hey Ada, what is this lab?" in one breath
+    works; the transcript loses "hey Ada". Half-duplex, kill switch, 2 s cooldown.
+  - Page: two mic states, dim "Say “Hey Ada”" vs bright "Listening…" (`mic_wake`,
+    `mic_on_spoken`, TODO(designer)); tap still works on the same stream.
+  - Training: `wakeword/hey_ada.yaml` + `make wake-check` / `make wake-train`
+    (`scripts/train-wakeword.sh`, trainer in its own uv tool env). **Needs a LiveKit Cloud project**
+    (training-time TTS, D91). Colab fallback in `wakeword/README.md`.
+  - Eval: `make wake-eval` (LibriSpeech + noise + look-alikes + Ada's own lines; picks the threshold).
+  - Sandbox checks: real livekit `hey_jarvis` model + real Silero + Kokoro audio: plain wake phrase
+    waits for the question, one-breath question ends normally with the pre-roll. Headless Chrome
+    with a fake mic file: idle -> "Say Hey Ada" -> wake -> "Listening…" -> "What is this lab?" ->
+    mic off while she talks -> back to wake listening 0.6 s after her audio, 3 cycles; tap works;
+    no page errors. Harness run of wake-eval end to end on a stand-in corpus.
+  - Next: PM creates the LiveKit project, trains, runs wake-eval, the Mac checklist; then
+    `wake_threshold` from the eval goes into config.yaml.
+  - Open: spec 1.3.3 follow-ups without the wake word (~8 s window after Ada answers) and voice
+    answers to "did you scan it?" without "Hey Ada" are not built (PM: want it next?).
 - **M8 Slack updates (branch `task/m8-slack-updates`, from `main` @ 0f83817, 2026-12-09).**
   Spec `claude/SLACK-UPDATES-SPEC.md`. Decisions D80-D89. Sandbox: ruff clean, 548 pass
   (68 new), 2 skipped, gb10 deselected. **Not yet run on the GB10; Slack itself is unreachable
@@ -116,7 +140,7 @@ _Last updated: 2026-12-09 by ENG (`task/m8-slack-updates`: M8 Slack updates). Be
     to the card's yes/no path (the model never sees it); "Did you scan it?" is spoken too.
   - Sandbox: ruff clean, 462 pass, 8 gb10 skipped. Parakeet itself can't be fetched here
     (Hugging Face blocked), so the first real transcription is on the GB10 (`make voice-probe`).
-  - Open: wake word "Hey Ada" (next week, hook in place), barge-in (M6c), voice shortlist
+  - Open: ~~wake word "Hey Ada"~~ (M6b, `task/m6b-wake-word`), barge-in (M6c), voice shortlist
     (designer: `tts_voice`, default af_heart), designer copy for `talk_idle_tap_spoken`.
 - **MVP-ready** (branch `task/mvp-ready`, from `main` @ 71c104b; D68-D71). Sandbox: ruff clean,
   446 pass. Headless Chrome: Discord QR card with placeholder note, check-in caption + chips,
