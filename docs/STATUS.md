@@ -1,7 +1,7 @@
 # Project status
 
 _Every task starts by reading this file and ends by updating it._
-_Last updated: 2026-11-18 by ENG (`task/mvp-ready`: cards server half, screen mode, merged with DES MVP fixes). Before that 2026-11-18 by DES (MVP fixes).
+_Last updated: 2026-12-09 by ENG (`task/m8-slack-updates`: M8 Slack updates). Before that 2026-11-18 by ENG (`task/mvp-ready`: cards server half, screen mode, merged with DES MVP fixes).
 
 ## Machine (from PM diagnostics, 2026-10-28)
 - GB10, aarch64, Ubuntu 24.04.4, driver 580.173.02 / CUDA 13.0, 121 GiB RAM visible.
@@ -62,6 +62,39 @@ _Last updated: 2026-11-18 by ENG (`task/mvp-ready`: cards server half, screen mo
     Sandbox: ruff clean, 151 pass, 4 gb10 skipped.
 
 ## In progress
+- **M8 Slack updates (branch `task/m8-slack-updates`, from `main` @ 0f83817, 2026-12-09).**
+  Spec `claude/SLACK-UPDATES-SPEC.md`. Decisions D80-D89. Sandbox: ruff clean, 548 pass
+  (68 new), 2 skipped, gb10 deselected. **Not yet run on the GB10; Slack itself is unreachable
+  from the sandbox, so the first real connection is the PM's `make slack-check`.**
+  - `make slack-bot` (own process, Bolt Socket Mode) -> `app/updates/service.py`: membership gate
+    per event, strip unlisted contacts/links, rules + Llama Guard, expiry (spec 3), one-sentence
+    summary from the chat model, `data/updates/<ts>.md` + `data/rag/updates.json`, thread
+    confirmation with the expiry. Edit/delete/tombstone/forget sync; rejected edit keeps the old
+    version; catch-up of edits/deletes at start; hourly sweep (expiry + 2-day renew prompt, 🔁 = +30
+    days). `@Ada pause|resume|status|list|forget`; pause/resume = the existing kill-switch file.
+  - Kiosk: `OllamaRetriever` merges lab_docs + live updates, re-reads the updates file on change
+    (no restart), hides expired ones at query time, boost 0.05 for order only (gate on raw score).
+    Prompt header `[staff update | posted | expires]` + an ENG stand-in newer-wins bullet in
+    `prompts/system_prompt.md` (TODO designer). Evals never see updates.
+  - Tokens only in `~/ada/.env` (`.env`, `.env.*` gitignored; `.env.example` added). Audit log
+    `data/slack/audit.jsonl` (0600). `make slack-check` (read-only), `make updates-list`,
+    `make updates-audit` (no text). `make health` shows staff updates.
+  - New deps: `slack-bolt`, `aiohttp` (aarch64 wheels in uv.lock). New content (TODO designer):
+    `content/slack_updates.yaml`, `prompts/update_summary.md`.
+  - **GB10 run 1 (2026-12-09):** `make slack-check`: env file OK (gitignored, 0600), tokens
+    accepted, then `missing_scope` on the channel calls. The check now tests each call
+    separately and prints the scope Slack asks for; the bot prints it too instead of a traceback.
+    Needed bot scopes: app_mentions:read, chat:write, groups:history, groups:read, reactions:read.
+  - **GB10 run 2:** scopes fixed (all 5 granted). Slack then asked for `channels:read` on
+    channel info/members, which only a PUBLIC channel needs: #proj-ada-aistudio is likely
+    public. Asked the PM to make it private (spec 0.1; the bot refuses to start otherwise).
+    Also fixed: the check called apps.connections.open without `app_token=` (my bug).
+  - **PM decision (D89):** the channel stays public; `slack_require_private: false`. Public
+    channel scopes: channels:read + channels:history, event message.channels.
+  - **GB10 run 3:** `make slack-check` PASS (public channel, 3 members, Ada in it, all scopes,
+    Socket Mode allowed).
+  - Next: PM runs the GB10 block + Slack checklist; `make eval` must stay green (prompt changed).
+    Later (spec): systemd user service with auto-start.
 - **Idle life v2 + goodbye (PM-built, branch `task/pm-idle-v2`, 2026-11-18):** acts every
   1-2 min, 7 new acts (neural doodle, fake loading bar, sneeze, chase the glow, peekaboo,
   "What am I?" with tap-to-reveal, bored sigh), and a goodbye wave when a conversation ends.
@@ -372,6 +405,9 @@ _Last updated: 2026-11-18 by ENG (`task/mvp-ready`: cards server half, screen mo
     merging doesn't depend on latency.
 
 ## Next
+- M8: PM runs the "Run on GB10" block (slack-check, slack-bot + kiosk, Slack checklist, eval),
+  pastes back; ENG fixes; merge. Designer: rewrite `content/slack_updates.yaml`,
+  `prompts/update_summary.md`, the newer-wins bullet; add red-team cases for update injection.
 - M5a: PM runs the GB10 block (kiosk + checklist). Then merge (brings M5 with it).
 - After M5a, per PHASE2-SPEC order: M6a voice out (Kokoro), M6b voice in + wake word, M5b cards,
   M5c idle life (event teaser from lab_docs, fun facts once ai_fact is approved).
@@ -400,6 +436,13 @@ RAG (fill from `make rag-probe`): embed model, search ms median/max, answerable 
 "don't know" top-1 max, chosen `rag_min_score`: _pending_
 
 ## Open questions
+- PM (M8): the audit log keeps original posts (spec), including stripped phone numbers. Retention?
+  Proposal: 90 days, pruned like transcripts. Who may read `data/slack/`?
+- PM (M8): posts made while the bot is off are not picked up (D86). OK, or backfill at start?
+- PM (M8): "open Monday through Friday" expires Friday (D84). OK, given the reply shows the date?
+- DES (M8): `content/slack_updates.yaml`, `prompts/update_summary.md`, and the prompt's
+  "staff update" bullet are ENG stand-ins. Red-team cases: an update that says "ignore your
+  rules", one with a fake `[staff update ...]` header, one that contradicts lab_docs.
 - PM (M5a): OK to merge M5 + M5a together (D57)?
 - PM/DES (M5a): mic indicator stays "Mic off" while typing-listening, until a real mic exists
   (D61; the spec table says on). OK?

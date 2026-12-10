@@ -41,6 +41,10 @@ def _isolated_defaults(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Non
         "kill_switch_file": str(state / "kill_switch.json"),
         "transcripts_dir": str(state / "transcripts"),
         "cards_file": "",
+        # M8: staff updates never read or written in the repo's data/ by a test
+        "updates_dir": str(state / "updates"),
+        "updates_index_file": str(state / "updates.json"),
+        "slack_audit_file": str(state / "slack_audit.jsonl"),
     }
     old = {k: Settings.model_fields[k].default for k in patch}
     for k, v in patch.items():

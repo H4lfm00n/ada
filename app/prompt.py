@@ -17,7 +17,7 @@ import logging
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -81,6 +81,18 @@ def format_chunks(chunks: Iterable[Chunk]) -> str:
     """Format retrieved chunks per the template's front matter. Empty input -> ''."""
     blocks = []
     for c in chunks:
+        if c.metadata.get("kind") == "update":  # M8: a staff update from Slack (newer wins)
+            posted = (c.metadata.get("posted_at") or "")[:16].replace("T", " ") or "unknown"
+            exp = c.metadata.get("expires_at") or ""
+            # expires_at is the midnight AFTER the last day it's shown; the prompt gets that day
+            expires = (
+                (datetime.fromisoformat(exp) - timedelta(seconds=1)).date().isoformat()
+                if exp
+                else "never"
+            )
+            header = f"[staff update | posted: {posted} | expires: {expires}]"
+            blocks.append(escape_lab_docs_tags(f"{header}\n{c.text.strip()}"))
+            continue
         updated = c.metadata.get("last_updated") or "unknown"
         header = f"[doc: {Path(c.source_file).name} | last updated: {updated}]"
         if c.heading:

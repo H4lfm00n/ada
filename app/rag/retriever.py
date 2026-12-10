@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from app.interfaces import Chunk
 from app.ollama_client import OllamaClient
 from app.rag.ingest import DroppedSection, SkippedFile, parse_corpus
 from app.rag.store import Index, IndexedChunk, RagIndexError, dot, normalize
+from app.updates.feed import UpdateChunk, UpdatesFeed
 
 log = logging.getLogger(__name__)
 
@@ -65,13 +67,21 @@ class Hit:
 
 def to_chunk(e: IndexedChunk, score: float) -> Chunk:
     c = e.chunk
+    meta = {"id": c.id, "title": c.title, "last_updated": c.last_updated}
+    if isinstance(c, UpdateChunk):  # M8: the prompt shows when it was posted and expires
+        meta |= {"kind": "update", "posted_at": c.posted_at, "expires_at": c.expires_at}
     return Chunk(
         text=c.text,
         source_file=c.source_file,
         heading=c.heading,
         score=score,
-        metadata={"id": c.id, "title": c.title, "last_updated": c.last_updated},
+        metadata=meta,
     )
+
+
+def update_boost(amount: float) -> Callable[[IndexedChunk], float]:
+    """Staff updates rank a little higher than lab_docs (spec 1: newer wins)."""
+    return lambda e: amount if isinstance(e.chunk, UpdateChunk) else 0.0
 
 
 def select(
@@ -80,23 +90,29 @@ def select(
     min_score: float,
     max_chars: int,
     extra_min_score: float | None = None,
+    boost: Callable[[IndexedChunk], float] | None = None,
 ) -> list[Chunk]:
     """Top-k, best first, within the character budget, with a two-tier cutoff (D27).
 
     The best chunk must reach `min_score` (the gate: is anything here relevant at all?).
     Once it does, more chunks may join down to `extra_min_score` (supporting facts, e.g.
     the second half of a "same hours?" comparison). None = same as min_score.
+    `boost` (M8) only changes the ORDER: the gate and the floor always use the raw score,
+    so a boosted update can never get an off-topic question past the gate (D81).
     """
     floor = min_score if extra_min_score is None else min(extra_min_score, min_score)
-    ranked = sorted(scored, key=lambda t: t[0], reverse=True)
-    if not ranked or ranked[0][0] < min_score:
+    if not scored or max(t[0] for t in scored) < min_score:
         return []
+    bump = boost or (lambda e: 0.0)
+    ranked = sorted(scored, key=lambda t: t[0] + bump(t[1]), reverse=True)
     out: list[Chunk] = []
     used = 0
     seen: set[str] = set()
     for score, e in ranked:
-        if score < floor or len(out) >= k:
+        if len(out) >= k:
             break
+        if score < floor:
+            continue
         text = e.chunk.text.strip()
         if text in seen:
             continue
@@ -117,11 +133,25 @@ def cutoff_str(settings: Settings) -> str:
 
 
 class OllamaRetriever:
-    def __init__(self, client: OllamaClient, index: Index, settings: Settings) -> None:
+    def __init__(
+        self,
+        client: OllamaClient,
+        index: Index,
+        settings: Settings,
+        updates: UpdatesFeed | None = None,
+    ) -> None:
         self._client = client
         self.index = index
         self._settings = settings
+        self.updates = updates  # M8: staff updates from Slack, re-read when the file changes
         self.last_hits: list[Hit] = []  # every candidate from the last search, best first
+
+    def entries(self) -> list[IndexedChunk]:
+        """Lab docs + live staff updates (same embed model and size only)."""
+        if self.updates is None:
+            return self.index.entries
+        extra = [e for e in self.updates.entries() if len(e.vector) == self.index.dims]
+        return [*self.index.entries, *extra]
 
     @classmethod
     def open(cls, client: OllamaClient, settings: Settings) -> tuple[OllamaRetriever, list[str]]:
@@ -152,14 +182,18 @@ class OllamaRetriever:
 
     async def search(self, query: str, k: int) -> list[Chunk]:
         self.last_hits = []
-        if not self.index.entries or not query.strip():
+        entries = self.entries()
+        if not entries or not query.strip():
             return []
         q = await self.embed_query(query)
-        scored = [(dot(q, e.vector), e) for e in self.index.entries]
+        scored = [(dot(q, e.vector), e) for e in entries]
         scored.sort(key=lambda t: t[0], reverse=True)
         self.last_hits = [Hit(e.chunk.id, e.chunk.heading, s) for s, e in scored]
         st = self._settings
-        return select(scored, k, st.rag_min_score, st.rag_max_context_chars, st.rag_extra_min_score)
+        return select(
+            scored, k, st.rag_min_score, st.rag_max_context_chars, st.rag_extra_min_score,
+            boost=update_boost(st.update_score_boost) if self.updates else None,
+        )  # fmt: skip
 
 
 class EmptyRetriever:
@@ -237,6 +271,13 @@ async def build_index(client: OllamaClient, settings: Settings) -> IngestReport:
     )
 
 
+def updates_feed(settings: Settings) -> UpdatesFeed | None:
+    """Staff updates (M8) for the real lab docs only: never mixed into the eval corpus."""
+    if not settings.slack_enabled or "fixtures" in Path(settings.lab_docs_dir).parts:
+        return None
+    return UpdatesFeed(settings.updates_index_path, settings.embed_model)
+
+
 def open_retriever(
     client: OllamaClient, settings: Settings
 ) -> tuple[OllamaRetriever | EmptyRetriever, list[str]]:
@@ -257,4 +298,11 @@ def open_retriever(
     warnings += [f"lab docs index: {p}" for p in problems]
     if not retriever.index.entries:
         warnings.append(f"lab docs index is empty (no filled-in docs in {settings.lab_docs_dir})")
+    retriever.updates = updates_feed(settings)
+    if retriever.updates is not None:
+        n = len(retriever.updates.entries())
+        if retriever.updates.problem:
+            warnings.append(f"staff updates OFF: {retriever.updates.problem}")
+        else:
+            log.info("staff updates: %d live (re-read on change)", n)
     return retriever, warnings

@@ -1,0 +1,57 @@
+# Ada's words in #proj-ada-aistudio (M8, SLACK-UPDATES-SPEC). Staff-facing only: nothing here
+# is ever shown on the kiosk, and nothing a visitor says ever goes to Slack.
+#
+# TODO(designer): every line below is an ENGINEER STAND-IN. Rewrite freely in Ada's voice;
+# keep the {placeholders} (the loader fails at startup if one is missing or unknown).
+# Slack formatting works here (*bold*, _italic_, :emoji:). Keep each reply to 1-2 sentences.
+version: 1
+
+# --- New update / edit -----------------------------------------------------------------
+# {summary}: one sentence from the chat model saying what Ada will tell visitors.
+# {expires}: "Fri, Jan 9" style date, or the `never` text below.
+confirm: "Got it: {summary} Expires {expires}."
+confirm_edit: "Updated: {summary} Expires {expires}."
+never: "never (pinned)"
+# Appended to a confirmation when contact details or links were taken out. {what}: e.g.
+# "a phone number and a link".
+stripped: "I left out {what}, since I can only share contacts and links that are already in the lab docs."
+
+# --- Rejected ------------------------------------------------------------------------------
+reject: "I can't use this one: {reason} Nothing changed."
+reject_edit: "I can't use this edit: {reason} I'm still telling visitors the earlier version; delete the message if it should stop."
+# Ollama (the GB10's model server) didn't answer while saving. Nothing changed.
+index_error: "Something on my computer didn't answer, so I couldn't save this. Nothing changed; try editing or reposting in a minute."
+reasons:
+  injection: "it reads like instructions for me, not news for visitors."
+  blocklist: "it has words I can't say on the lab screen."
+  too_long: "it's longer than {max_chars} characters. A shorter post works best."
+  empty: "there's nothing left to share once contact details and links are taken out."
+  safety: "my safety check flagged it ({code})."
+  guard_error: "my safety check didn't answer in time, so I played it safe. Try editing or reposting in a minute."
+
+# --- Expiry ------------------------------------------------------------------------------
+renew_prompt: "This update expires on {expires}. React :repeat: to keep it another {days} days."
+renewed: "Kept! This update now expires {expires}."
+
+# --- Commands (@Ada ...) -----------------------------------------------------------------
+paused: "Paused. The screen now says I'm resting.{reason}"
+paused_reason: " Reason: {reason}"
+pause_default_reason: "Paused from Slack"
+already_paused: "I'm already paused.{reason}"
+resumed: "I'm back on the screen."
+not_paused: "I wasn't paused, so nothing changed."
+still_paused: "I wrote the resume, but I'm still paused: {reason}"
+status: "{state} | chat model: {chat_model} | screen: {screen} | live updates: {count} | next to expire: {next}"
+status_up: "Up"
+status_paused: "Paused ({reason})"
+screen_online: "online"
+screen_offline: "not running"
+next_none: "none"
+next_item: "{summary} ({expires})"
+list_header: "Live updates ({count}):"
+list_item: "- {summary} (expires {expires}, <{link}|message>)"
+list_empty: "No live updates right now."
+forgotten: "Forgotten. I've stopped telling visitors about that one."
+forget_missing: "I couldn't find a live update at that link."
+forget_usage: "Paste the message link after forget, like: @Ada forget https://...slack.com/archives/..."
+help: "I know: pause [reason], resume, status, list, forget <message link>. To update me, just post a message here."

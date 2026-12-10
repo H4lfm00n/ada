@@ -186,6 +186,22 @@ def check_lab_docs(settings: Settings) -> Check:
     return Check(name, "PASS", f"{len(index.entries)} sections from {files} files, up to date")
 
 
+def check_staff_updates(settings: Settings) -> Check:
+    """M8: what the kiosk would serve from Slack right now (INFO; never fails health)."""
+    from app.updates.feed import UpdatesFeed
+
+    name = "staff updates"
+    if not settings.slack_enabled:
+        return Check(name, "INFO", "off (slack_enabled: false)")
+    feed = UpdatesFeed(settings.updates_index_path, settings.embed_model)
+    live = feed.entries()
+    if feed.problem:
+        return Check(name, "WARN", feed.problem)
+    if not settings.updates_index_path.is_file():
+        return Check(name, "INFO", "none yet (`make slack-bot` writes them)")
+    return Check(name, "INFO", f"{len(live)} live, from {settings.updates_index_file}")
+
+
 async def _amain(quick: bool) -> int:
     settings = load_settings()
     print(
@@ -195,6 +211,7 @@ async def _amain(quick: bool) -> int:
     async with OllamaClient.from_settings(settings) as client:
         checks = await run_health(settings, client, quick=quick)
     checks.append(check_lab_docs(settings))
+    checks.append(check_staff_updates(settings))
     for c in checks:
         print(c)
     failed = [c for c in checks if c.status == "FAIL"]

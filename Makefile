@@ -1,6 +1,7 @@
 PHONY_M5 := kiosk kiosk-browser kiosk-autostart-status kiosk-voice voice-setup voice-probe
+PHONY_M8 := slack-bot slack-check updates-list updates-audit
 PHONY_M3 := kill-on kill-off kill-status admin transcripts-prune m3-probe m3-latency
-.PHONY: $(PHONY_M3) $(PHONY_M5) setup health health-quick bench chat chat-demo ingest ingest-fixtures rag-search rag-probe rag-check rag-check-fixtures rag-diagnose ingest-report prefill-probe chat-lab run test test-gb10 lint format eval eval-lint help
+.PHONY: $(PHONY_M3) $(PHONY_M5) $(PHONY_M8) setup health health-quick bench chat chat-demo ingest ingest-fixtures rag-search rag-probe rag-check rag-check-fixtures rag-diagnose ingest-report prefill-probe chat-lab run test test-gb10 lint format eval eval-lint help
 
 UV ?= uv
 PY := $(UV) run python
@@ -35,6 +36,10 @@ help:
 	@echo "voice-probe  TTS + STT timings on this machine, no mic needed"
 	@echo "kiosk-browser  open the kiosk full screen in Chromium kiosk mode (waits for the server)"
 	@echo "kiosk-autostart-status  is start-on-boot installed? (install: scripts/kiosk-autostart.sh install)"
+	@echo "slack-check  Slack tokens, channel, membership (read-only, posts nothing)"
+	@echo "slack-bot    the Slack updates bot (#proj-ada-aistudio); run next to the kiosk"
+	@echo "updates-list live staff updates on this machine"
+	@echo "updates-audit  last Slack bot events, without message text"
 	@echo "eval         golden + red-team + real-docs suites, full pipeline, local judge; exit 1 below the bar"
 	@echo "             ARGS=\"--repeat 3\" flags flaky cases; --suite redteam; --ids a,b; --no-judge"
 	@echo "eval-lint    check eval files + canned lines (no model needed)"
@@ -153,3 +158,15 @@ m3-probe:
 
 m3-latency:
 	$(PY) -m app.m3_probe latency $(ARGS)
+
+slack-bot:
+	$(PY) -m app.slackbot run
+
+slack-check:
+	$(PY) -m app.slackbot check
+
+updates-list:
+	$(PY) -m app.slackbot list
+
+updates-audit:
+	$(PY) -m app.slackbot audit $(ARGS)
