@@ -168,7 +168,7 @@ async def _slack_check(secrets: SlackSecrets, r: Report, require_private: bool =
 
     try:
         info = (await web.conversations_info(channel=ch)).get("channel") or {}
-        r.line("OK", f"channel info (groups:read): #{info.get('name')}")
+        r.line("OK", f"channel info: #{info.get('name')}")
         priv, member = bool(info.get("is_private")), bool(info.get("is_member"))
         if require_private:
             r.line("OK" if priv else "FAIL", f"channel is private: {priv}")
@@ -182,7 +182,7 @@ async def _slack_check(secrets: SlackSecrets, r: Report, require_private: bool =
             r.line("FAIL", "the channel is PUBLIC: add the bot scope channels:read and reinstall")
     try:
         resp = await web.conversations_members(channel=ch, limit=1000)
-        r.line("OK", f"channel members (groups:read): {len(resp.get('members') or [])}")
+        r.line("OK", f"channel members: {len(resp.get('members') or [])}")
     except Exception as exc:
         r.line("FAIL", f"channel members: {_err(exc)}")
     try:

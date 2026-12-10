@@ -91,6 +91,8 @@ _Last updated: 2026-12-09 by ENG (`task/m8-slack-updates`: M8 Slack updates). Be
     Also fixed: the check called apps.connections.open without `app_token=` (my bug).
   - **PM decision (D89):** the channel stays public; `slack_require_private: false`. Public
     channel scopes: channels:read + channels:history, event message.channels.
+  - **GB10 run 3:** `make slack-check` PASS (public channel, 3 members, Ada in it, all scopes,
+    Socket Mode allowed).
   - Next: PM runs the GB10 block + Slack checklist; `make eval` must stay green (prompt changed).
     Later (spec): systemd user service with auto-start.
 - **Idle life v2 + goodbye (PM-built, branch `task/pm-idle-v2`, 2026-11-18):** acts every
