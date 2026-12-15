@@ -79,8 +79,8 @@ ssh -L 8080:127.0.0.1:8080 <user>@<gb10-address>
 ## Slack updates (M8)
 
 Members of the lab's Slack channel can teach Ada something new by posting it. `make slack-bot`
-checks each post, stores it with an expiry date, and the running kiosk uses it from the next
-question on, with no restart. `@Ada pause|resume|status|list|forget` controls her from Slack.
+checks each post and stores it with an expiry date (posts marked "pin" never expire). The
+running kiosk uses it from the next question on, with no restart. `@Ada pause|resume|status|list|forget` controls her from Slack.
 
 Setup: copy `.env.example` to `~/ada/.env` on the GB10, fill in the tokens, `chmod 600` it,
 then run `make slack-check`. Never commit the real `.env`. Settings: `slack_*` and `update_*`
