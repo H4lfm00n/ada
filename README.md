@@ -25,6 +25,12 @@ make m3-probe  # attack prompts through both guards, shows every guard decision
 make m3-latency  # first-sentence time with both guards on
 make kiosk     # the lab screen: http://127.0.0.1:8080/ui/ (websocket /ws, health /healthz)
 make kiosk-browser  # open it full screen in Chromium kiosk mode (Alt+F4 to leave)
+make voice-setup  # download the voice models into data/voice/ (once)
+make voice-probe  # TTS + STT timings on this machine, no mic needed
+make kiosk-voice  # the kiosk with voice on: Ada speaks, tap to talk
+make slack-check  # Slack tokens, channel, membership (read-only, posts nothing)
+make slack-bot    # the Slack updates bot; run it next to the kiosk
+make updates-list # live staff updates on this machine
 make test      # unit tests (Ollama mocked)
 make test-gb10 # live tests against local Ollama
 ```
@@ -46,9 +52,10 @@ opens Chromium in kiosk mode with a throwaway incognito profile. Leave with Alt+
   captions), `blob.js` (Three.js smooth shaded blob, bundled in `ui/vendor/`); spec
   `docs/ui-spec.md` v3; copy in `content/ui_strings.yaml` (designer-owned). Reload the page
   to pick up copy edits.
-- Idle acts: `content/idle_acts.yaml`, picked by `app/idle.py`, visual only, every 45-120 s
+- Idle acts: `content/idle_acts.yaml`, picked by `app/idle.py`, visual only, every 60-120 s
   while nobody is there; any tap or typing stops them.
-- Talking: tap the blob or the button (until M6 voice, a tap opens the typing box). Staff:
+- Talking: tap the blob or the button. With `make kiosk` a tap opens the typing box; with
+  `make kiosk-voice` it opens the mic (see below). Staff:
   `` ` `` opens/closes the typing box; Esc says goodbye, Esc twice resets at once.
 - Debug: `http://127.0.0.1:8080/ui/?debug=1` shows a panel that forces every blob state and
   idle act (visual only) and shows fps.
@@ -56,11 +63,34 @@ opens Chromium in kiosk mode with a throwaway incognito profile. Leave with Alt+
   `ADA_ADMIN_TOKEN`) flips the live screen to "out of order" within ~0.5 s.
 - Start on boot (not enabled): `scripts/kiosk-autostart.sh install|uninstall|status`.
 
+## Voice (M6)
+
+Run `make voice-setup` once, then `make kiosk-voice` instead of `make kiosk`. Ada speaks her
+replies (Kokoro) and listens after a tap (Silero VAD + Parakeet). The models run on the GB10;
+the mic and speakers belong to the browser showing the page. Audio is never written to disk.
+
+Browsers only allow the mic on a secure page, and `localhost` counts as one. To use another
+computer's mic and speakers, tunnel the port and open <http://localhost:8080/ui/> there:
+
+```bash
+ssh -L 8080:127.0.0.1:8080 <user>@<gb10-address>
+```
+
+## Slack updates (M8)
+
+Members of the lab's Slack channel can teach Ada something new by posting it. `make slack-bot`
+checks each post and stores it with an expiry date (posts marked "pin" never expire). The
+running kiosk uses it from the next question on, with no restart. `@Ada pause|resume|status|list|forget` controls her from Slack.
+
+Setup: copy `.env.example` to `~/ada/.env` on the GB10, fill in the tokens, `chmod 600` it,
+then run `make slack-check`. Never commit the real `.env`. Settings: `slack_*` and `update_*`
+in `config.yaml`.
+
 ## Layout
 
 ```
 app/       Python package (config, Ollama client, prompt, lines, sessions, pipeline, chat CLI,
-           rag/, guards/, evals/, server.py = kiosk)
+           rag/, guards/, evals/, voice/, updates/, slackbot/, server.py = kiosk)
 prompts/   system prompt templates (designer)
 content/   persona bible, lines (designer)
 lab_docs/  lab knowledge base (Markdown)
